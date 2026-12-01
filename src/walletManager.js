@@ -319,7 +319,16 @@ class WalletManager {
 
   async getMasterInfo() {
     const book = await this.balanceBook();
-    const master = book.rows[0] || this.balanceFields(this.masterWallet.publicKey.toBase58(), { error: 'No master wallet' });
+    const rows = book && Array.isArray(book.rows) ? book.rows : [];
+    let master = rows[0];
+    if (!master) {
+      if (!this.masterWallet) {
+        master = { address: '', balance: null, simBalance: 0, liveBalance: null, liveError: 'No master wallet' };
+      } else {
+        const address = this.masterWallet.publicKey.toBase58();
+        master = { address, ...this.balanceFields(address, { error: 'No master wallet' }) };
+      }
+    }
     return {
       address: master.address,
       balance: master.balance,
@@ -327,13 +336,14 @@ class WalletManager {
       liveBalance: master.liveBalance,
       liveError: master.liveError,
       simulation: this.simulationMode,
-      totals: book.totals
+      totals: book && book.totals
     };
   }
 
   async getSubWalletsInfo(tokenMint = null) {
     const book = await this.balanceBook();
-    const byAddress = new Map(book.rows.map(row => [row.address, row]));
+    const rows = book && Array.isArray(book.rows) ? book.rows : [];
+    const byAddress = new Map(rows.map(row => [row.address, row]));
     const missing = [];
     if (!this.simulationMode && tokenMint) {
       for (const wallet of this.subWallets) {
@@ -377,7 +387,7 @@ class WalletManager {
         tokenBalance
       });
     }
-    list.totals = book.totals;
+    list.totals = book && book.totals;
     return list;
   }
 

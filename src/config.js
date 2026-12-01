@@ -142,6 +142,12 @@ const config = {
   FARM_RIDE_MAX_HOLD_MS: num('FARM_RIDE_MAX_HOLD_MS', 30 * 60 * 1000)
 };
 
+// Practice ceilings. Live mode keeps MAX_SOL_PER_TRADE / MAX_SOL_PER_SESSION.
+// Simulation starts the master at 15 SOL, so a sim buy above the live 0.1 cap
+// is a paper trade, not a mainnet spend. Preflight still requires the sim balance.
+config.SIM_MAX_SOL_PER_TRADE = Math.max(15, config.MAX_SOL_PER_TRADE);
+config.SIM_MAX_SOL_PER_SESSION = Math.max(20, config.MAX_SOL_PER_SESSION, config.SIM_MAX_SOL_PER_TRADE);
+
 if (config.DEFAULT_JITO_TIP <= 0 || config.DEFAULT_JITO_TIP > config.MAX_JITO_TIP_SOL) {
   throw new Error(`DEFAULT_JITO_TIP must be positive and no greater than MAX_JITO_TIP_SOL (${config.MAX_JITO_TIP_SOL})`);
 }

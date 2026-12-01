@@ -10,6 +10,8 @@
     root.noteAppliedTip = api.noteAppliedTip;
     root.displayValue = api.displayValue;
     root.launchAmounts = api.launchAmounts;
+    root.clampedJitterBuy = api.clampedJitterBuy;
+    root.preflightOutcome = api.preflightOutcome;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   function emptyBundleForm() {
@@ -115,12 +117,49 @@
     };
   }
 
+  // Jitter is 0.05 ± 0.08, which peaks at 0.13. Clamp to the active cap so a
+  // live launch cannot submit a buy the 0.1 SOL guard will reject.
+  function clampedJitterBuy(random, cap) {
+    const roll = typeof random === 'function' ? Number(random()) : Number(random);
+    const unit = Number.isFinite(roll) ? Math.min(1, Math.max(0, roll)) : 0.5;
+    const jitter = (unit * 0.16) - 0.08;
+    const raw = Math.max(0.05, Number((0.05 + jitter).toFixed(3)));
+    const limit = Number(cap);
+    if (Number.isFinite(limit) && limit > 0) return Math.min(limit, raw);
+    return raw;
+  }
+
+  // A failed preflight is `{ error }` with no issues array. Reading issues[0]
+  // throws "Cannot read properties of undefined (reading '0')".
+  function preflightOutcome(payload, options) {
+    const data = payload && typeof payload === 'object' ? payload : {};
+    const httpOk = !options || options.ok !== false;
+    const issues = Array.isArray(data.issues) ? data.issues.map(item => String(item)) : [];
+    if (data.passed === true && httpOk && !data.error) {
+      const total = data.totalBundleSol != null ? data.totalBundleSol : '?';
+      const pct = data.supplyPct != null ? data.supplyPct : '?';
+      return {
+        level: 'success',
+        message: `Pre-flight Passed! Total: ${total} SOL (~${pct}% supply)`,
+        issues
+      };
+    }
+    if (!httpOk || data.error) {
+      const message = data.error ? String(data.error) : (issues[0] || 'Pre-flight failed');
+      return { level: 'error', message, issues };
+    }
+    const first = issues[0] || 'Pre-flight did not pass';
+    return { level: 'warning', message: `Pre-flight issues: ${first}`, issues };
+  }
+
   return {
     emptyBundleForm,
     bundleFormFromStorage,
     rememberField,
     noteAppliedTip,
     displayValue,
-    launchAmounts
+    launchAmounts,
+    clampedJitterBuy,
+    preflightOutcome
   };
 });

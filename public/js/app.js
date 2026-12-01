@@ -11,6 +11,7 @@ const state = {
   subWallets: [],
   selectedJitoTip: 0.005,
   maxJitoTipSol: 0.01,
+  spendLimits: null,
   launchMode: 'bundle',
   bundleForm: emptyBundleForm(),
   vampMinMcap: 0,
@@ -1503,10 +1504,28 @@ function paintSidebarRpc(rpc) {
   }
 }
 
+function activeTradeCap() {
+  const limits = state.spendLimits || {};
+  const sim = state.simulationMode !== false;
+  const cap = sim ? Number(limits.simMaxSolPerTrade) : Number(limits.maxSolPerTrade);
+  if (Number.isFinite(cap) && cap > 0) return cap;
+  return sim ? 15 : 0.1;
+}
+
+function applySpendInputCaps() {
+  const cap = String(activeTradeCap());
+  const dev = document.getElementById('devSolBuy');
+  if (dev) dev.max = cap;
+  document.querySelectorAll('input[id^="subBuyInput-"]').forEach(input => {
+    input.max = cap;
+  });
+}
+
 async function loadStatus() {
   try {
     const res = await apiFetch('/api/status');
     const data = await res.json();
+    if (data.limits) state.spendLimits = data.limits;
     noteSimulationMode(simulationModeFromUpdate(data));
     if (data.currentSlot) {
       document.getElementById('slotDisplay').innerText = `Slot: ${data.currentSlot.toLocaleString()}`;
@@ -1580,6 +1599,7 @@ function updateSimulationUi(isSim) {
   if (document.body) document.body.dataset.tradingMode = isSim === false ? 'live' : 'sim';
   if (typeof renderStoredBalances === 'function') renderStoredBalances();
   if (typeof renderFeedStatus === 'function') renderFeedStatus();
+  if (typeof applySpendInputCaps === 'function') applySpendInputCaps();
 }
 
 // ==================== MANUAL TRADING ENGINE (BUY GREEN / SELL RED) ====================
@@ -2772,10 +2792,9 @@ function quickFillSubBuys(amount) {
 }
 
 function randomizeSubBuys() {
+  const cap = activeTradeCap();
   state.subWallets.forEach((wallet, idx) => {
-    const base = 0.05;
-    const jitter = (Math.random() * 0.16) - 0.08;
-    const amount = Math.max(0.05, Number((base + jitter).toFixed(3)));
+    const amount = clampedJitterBuy(Math.random, cap);
     const key = wallet.address || ('#' + idx);
     state.bundleForm = rememberField(state.bundleForm, { buyKey: key }, amount);
     const el = document.getElementById(`subBuyInput-${idx}`);
@@ -2836,13 +2855,17 @@ async function runPreflightCheck() {
       })
     });
 
-    const data = await res.json();
-    if (data.passed) {
-      showToast(`Pre-flight Passed! Total: ${data.totalBundleSol} SOL (~${data.supplyPct}% supply)`, 'success');
+    const data = await res.json().catch(() => ({}));
+    const outcome = preflightOutcome(data, { ok: res.ok });
+    if (outcome.level === 'success') {
+      showToast(outcome.message, 'success');
       logTerminal(`[Pre-Flight] Verification Passed: ${data.totalBundleSol} SOL bundle ready for slot 0 inclusion.`);
+    } else if (outcome.level === 'warning') {
+      showToast(outcome.message, 'warning');
+      outcome.issues.forEach(iss => logTerminal(`⚠️ [Pre-Flight Warning] ${iss}`));
     } else {
-      showToast(`Pre-flight issues: ${data.issues[0]}`, 'warning');
-      data.issues.forEach(iss => logTerminal(`⚠️ [Pre-Flight Warning] ${iss}`));
+      showToast('Pre-flight error: ' + outcome.message, 'error');
+      logTerminal(`⚠️ [Pre-Flight] ${outcome.message}`);
     }
   } catch (err) {
     showToast('Pre-flight error: ' + err.message, 'error');
@@ -3070,7 +3093,7 @@ function renderSubWalletBuysInputs() {
     input.type = 'number';
     input.step = '0.01';
     input.min = '0';
-    input.max = '0.1';
+    input.max = String(activeTradeCap());
     input.id = `subBuyInput-${idx}`;
     input.dataset.fn = 'bundleMetrics';
     input.dataset.evt = 'input';
