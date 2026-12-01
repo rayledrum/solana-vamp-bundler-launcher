@@ -2726,17 +2726,34 @@ function safeLaunchImage(value) {
   }
 }
 
+function conceptFileName(value) {
+  const raw = String(value || '');
+  return /^[A-Za-z0-9._-]{1,80}$/.test(raw) ? raw : '';
+}
+
+function loadConceptThumb(img, file) {
+  apiFetch('/api/auto-launch/concept-image/' + encodeURIComponent(file))
+    .then(res => res.ok ? res.blob() : null)
+    .then(blob => {
+      if (!blob || !img.isConnected) return;
+      img.src = URL.createObjectURL(blob);
+    })
+    .catch(() => {});
+}
+
 function autoLaunchCard(row, ladderOn) {
   const card = document.createElement('div');
   card.className = 'auto-launch-card';
   card.addEventListener('click', () => trackAutoMint(row.mint));
 
   const image = safeLaunchImage(row.imageDataUrl || row.imageUrl || row.image);
-  if (image) {
+  const file = conceptFileName(row.imageFile);
+  if (image || file) {
     const img = document.createElement('img');
     img.className = 'auto-launch-thumb';
     img.alt = '';
-    img.src = image;
+    if (image) img.src = image;
+    else loadConceptThumb(img, file);
     card.appendChild(img);
   } else {
     const mark = document.createElement('div');
@@ -2914,9 +2931,27 @@ function paintMetaBrief(brief) {
   const until = brief.expiresAt ? `until ${esc(brief.expiresAt)}` : 'no expiry';
   summary.innerHTML = `${esc(brief.theme || 'Meta')} · ${esc(String(brief.queued || 0))} queued · ${esc(String(brief.launched || 0))} launched · ${until}`;
   const queued = (brief.concepts || []).filter(row => row.status !== 'launched');
-  list.innerHTML = queued.length
-    ? queued.map(row => `<div>${esc(row.name || '')} (${esc(row.symbol || '')})</div>`).join('')
-    : `<div>${esc('Queue empty.')}</div>`;
+  list.textContent = '';
+  if (!queued.length) {
+    list.textContent = 'Queue empty.';
+    return;
+  }
+  queued.forEach(row => {
+    const line = document.createElement('div');
+    line.className = 'meta-brief-row';
+    const file = conceptFileName(row.imageFile);
+    if (file) {
+      const img = document.createElement('img');
+      img.className = 'meta-brief-thumb';
+      img.alt = '';
+      loadConceptThumb(img, file);
+      line.appendChild(img);
+    }
+    const label = document.createElement('span');
+    label.textContent = `${row.name || ''} (${row.symbol || ''})`;
+    line.appendChild(label);
+    list.appendChild(line);
+  });
 }
 
 async function clearMetaBrief() {

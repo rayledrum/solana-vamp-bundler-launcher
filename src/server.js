@@ -11,7 +11,7 @@ const vampScanner = require('./vampScanner');
 const pumpfun = require('./pumpfun');
 const tradingEngine = require('./tradingEngine');
 const { createAuthMiddleware, loadOrCreateApiToken, tokenAccepted } = require('./auth');
-const { fetchHttpsImage } = require('./safeImage');
+const { fetchHttpsImage, sendConceptImage } = require('./safeImage');
 const { applySimulationChange, ignoredModeMessage } = require('./simulationMode');
 const { LiveAccountFeed } = require('./liveFeed');
 const { CurveFeed } = require('./curveFeed');
@@ -1119,6 +1119,10 @@ app.post('/api/auto-launch/run-once', async (req, res) => {
   } catch (err) {
     sendError(res, err);
   }
+});
+
+app.get('/api/auto-launch/concept-image/:file', (req, res) => {
+  sendConceptImage(res, req.params.file);
 });
 
 app.get('/api/auto-launch/socials/:mint/page', (req, res) => {
