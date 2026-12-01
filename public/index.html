@@ -755,10 +755,18 @@
               Sim exit ladder (10k / 20k / 30k, moonbag, off in live)
             </label>
             <div id="farmRideStatus" style="margin-top:6px;font-size:10.5px;color:#cbd5e1;">Farm ride: unknown</div>
-            <label style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:10.5px;color:#cbd5e1;">
-              <input id="farmRideEnabled" type="checkbox" data-fn="saveFarmRide" data-evt="change">
-              Sim farm ride (off by default, alerts only in live)
-            </label>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;">
+              <label style="display:flex;align-items:center;gap:6px;font-size:10.5px;color:#cbd5e1;">
+                <input id="farmRideEnabled" type="checkbox" data-fn="saveFarmRide" data-evt="change">
+                Sim farm ride
+              </label>
+              <span id="farmRidePill" style="font-size:10px;font-weight:800;padding:1px 6px;border-radius:4px;border:1px solid #334155;color:#94a3b8;">Stopped</span>
+              <button type="button" data-fn="runFarmRideScan" style="font-size:10px;font-weight:800;padding:3px 8px;border-radius:6px;cursor:pointer;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.35);color:#00d4ff;">Run 1 Scan</button>
+              <button type="button" data-fn="resetFarmRideScanner" style="font-size:10px;font-weight:800;padding:3px 8px;border-radius:6px;cursor:pointer;background:#111827;border:1px solid #1a2338;color:#94a3b8;">Reset</button>
+            </div>
+            <div id="farmRideStats" style="margin-top:6px;font-size:10.5px;color:#cbd5e1;">Open: 0 | Closed: 0 | Win rate: — | Net SIM PnL: 0.0000 SOL</div>
+            <div id="farmRideHint" style="margin-top:2px;font-size:10px;color:#546e7a;"></div>
+            <div id="farmRideTrades" style="margin-top:6px;max-height:140px;overflow:auto;font-size:10.5px;color:#cbd5e1;"></div>
           </div>
         </div>
       </div>
