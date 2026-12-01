@@ -165,6 +165,7 @@ const autoLauncher = createAutoLauncher({
     enabled: Boolean(tradingEngine.exitLadder && tradingEngine.exitLadder.enabled),
     simulation: walletManager.simulationMode === true
   }),
+  ownLaunchRecords: () => safetyChecks.listOwnLaunchRecords(),
   launchSim: (spec) => executeSimLaunch(spec, {
     isSimulation: () => walletManager.simulationMode === true,
     launchStandard: (args) => bundler.launchStandard(args),
@@ -762,13 +763,17 @@ app.post('/api/launch/execute', withMutationLock(async (req, res) => {
 
   tradingEngine.setActiveToken(launchResult.mint, initialHoldings);
   const curveSol = Number(launchResult.curveSol);
-  safetyChecks.noteOwnLaunch(launchResult.mint, launchResult.simulation ? {
-    simulated: true,
+  const launchMeta = {
+    simulated: launchResult.simulation === true,
     curveSol: Number.isFinite(curveSol) ? curveSol : 0,
     priceSol: spotPrice(Number.isFinite(curveSol) ? curveSol : 0),
     symbol: tokenSymbol,
     name: tokenName
-  } : null);
+  };
+  safetyChecks.noteOwnLaunch(launchResult.mint, launchMeta);
+  if (typeof autoLauncher.noteManualLaunch === 'function') {
+    autoLauncher.noteManualLaunch({ symbol: tokenSymbol, name: tokenName, mint: launchResult.mint });
+  }
   broadcast({ type: 'LAUNCH_SUCCESS', payload: launchResult });
   res.json({ success: true, ...launchResult });
 }));

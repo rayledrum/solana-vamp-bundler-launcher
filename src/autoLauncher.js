@@ -11,6 +11,9 @@ const {
   normalizeBrief,
   briefActive,
   briefSummary,
+  identityKey,
+  conceptKeys,
+  matchesUsed,
   nextQueuedConcept,
   markConceptStaged,
   markConceptLaunched,
@@ -432,6 +435,7 @@ function createAutoLauncher(deps = {}) {
     running: false,
     config: { ...DEFAULT_CONFIG },
     launches: [],
+    usedMetaBriefConcepts: [],
     decisions: [],
     alerts: [],
     lastDecision: null,
@@ -446,6 +450,26 @@ function createAutoLauncher(deps = {}) {
 
   function now() {
     return typeof deps.now === 'function' ? Number(deps.now()) : Date.now();
+  }
+
+  function addUsed(target, symbol, name, slug) {
+    const sym = identityKey('symbol', symbol);
+    const nm = identityKey('name', name);
+    const sl = identityKey('slug', slug || symbol);
+    if (sym) target.symbols.add(sym);
+    if (nm) target.names.add(nm);
+    if (sl) target.slugs.add(sl);
+  }
+
+  function usedConceptKeys() {
+    const used = { symbols: new Set(), names: new Set(), slugs: new Set() };
+    state.launches.forEach(row => addUsed(used, row && row.symbol, row && row.name, row && row.symbol));
+    (state.usedMetaBriefConcepts || []).forEach(row => addUsed(used, row && row.symbol, row && row.name, row && (row.slug || row.symbol)));
+    if (typeof deps.ownLaunchRecords === 'function') {
+      const records = deps.ownLaunchRecords();
+      (Array.isArray(records) ? records : []).forEach(row => addUsed(used, row && row.symbol, row && row.name, row && (row.slug || row.symbol)));
+    }
+    return used;
   }
 
   function recentSets(at) {
@@ -464,6 +488,7 @@ function createAutoLauncher(deps = {}) {
     writeStateFile(stateFile, {
       config: state.config,
       launches: state.launches.slice(-50),
+      usedMetaBriefConcepts: (state.usedMetaBriefConcepts || []).slice(-200),
       decisions: state.decisions.slice(-40),
       alerts: state.alerts.slice(-20)
     });
@@ -479,6 +504,9 @@ function createAutoLauncher(deps = {}) {
     }
     if (Array.isArray(saved.launches)) {
       state.launches = saved.launches.filter(row => row && row.mint && Number.isFinite(Number(row.at))).slice(-50);
+    }
+    if (Array.isArray(saved.usedMetaBriefConcepts)) {
+      state.usedMetaBriefConcepts = saved.usedMetaBriefConcepts.filter(row => row && (row.symbol || row.name)).slice(-200);
     }
     if (Array.isArray(saved.decisions)) state.decisions = saved.decisions.slice(-40);
     if (Array.isArray(saved.alerts)) state.alerts = saved.alerts.slice(-20);
@@ -678,10 +706,18 @@ function createAutoLauncher(deps = {}) {
     const parsed = normalizeBrief(raw, now());
     if (!parsed.ok) return briefSummary(null, now());
     const summary = briefSummary(parsed.brief, now());
+    const used = usedConceptKeys();
     summary.concepts = (summary.concepts || []).map((row) => {
       const art = conceptArt(row.imagePath);
-      return { ...row, imageFile: art ? art.fileName : null };
+      const launched = matchesUsed(row, used);
+      return {
+        ...row,
+        status: launched ? 'launched' : row.status,
+        imageFile: art ? art.fileName : null
+      };
     });
+    summary.queued = summary.concepts.filter(row => row.status !== 'launched' && row.status !== 'staged').length;
+    summary.launched = summary.concepts.filter(row => row.status === 'launched').length;
     return summary;
   }
 
@@ -712,9 +748,11 @@ function createAutoLauncher(deps = {}) {
     const parsed = normalizeBrief(raw, now());
     if (!parsed.ok || !parsed.brief) return null;
     if (Date.parse(parsed.brief.expiresAt) <= now()) return null;
+    const used = usedConceptKeys();
     const concept = nextQueuedConcept(parsed.brief, {
-      symbols: recent.symbols,
-      names: recent.names || new Set()
+      symbols: new Set([...recent.symbols, ...used.symbols]),
+      names: new Set([...(recent.names || []), ...used.names]),
+      slugs: used.slugs
     });
     if (!concept) return null;
     const base = buildOriginalMetadata({ theme: parsed.brief.theme }, { recentSymbols: recent.symbols });
@@ -965,7 +1003,37 @@ function createAutoLauncher(deps = {}) {
   }
 
   function queuedLeft(brief, exceptId) {
-    return (brief.concepts || []).filter(row => row && row.status !== 'launched' && row.status !== 'staged' && row.id !== exceptId).length;
+    const used = usedConceptKeys();
+    return (brief.concepts || []).filter(row => {
+      if (!row || row.id === exceptId || row.status === 'staged') return false;
+      return !matchesUsed(row, used);
+    }).length;
+  }
+
+  function noteManualLaunch(input = {}) {
+    const symbol = identityKey('symbol', input.symbol);
+    const name = identityKey('name', input.name);
+    const slug = identityKey('slug', input.slug || input.symbol);
+    if (!symbol && !name && !slug) return snapshot();
+    state.usedMetaBriefConcepts.push({ symbol, name, slug, at: now() });
+    if (state.usedMetaBriefConcepts.length > 200) {
+      state.usedMetaBriefConcepts.splice(0, state.usedMetaBriefConcepts.length - 200);
+    }
+    const raw = readBrief(briefFile());
+    const parsed = raw ? normalizeBrief(raw, now()) : null;
+    if (parsed && parsed.ok && parsed.brief) {
+      const used = usedConceptKeys();
+      const ids = parsed.brief.concepts
+        .filter(row => row && row.status !== 'launched' && matchesUsed(row, used))
+        .map(row => row.id);
+      let brief = parsed.brief;
+      ids.forEach(id => {
+        brief = markConceptLaunched(brief, id, { mint: input.mint || null, at: now() });
+      });
+      if (ids.length) writeBrief(briefFile(), brief);
+    }
+    persist();
+    return snapshot();
   }
 
   async function fallbackConcept(recent) {
@@ -996,10 +1064,15 @@ function createAutoLauncher(deps = {}) {
   async function generateCoin() {
     const at = now();
     const recent = recentSets(at);
+    const used = usedConceptKeys();
     const raw = readBrief(briefFile());
     const parsed = raw ? normalizeBrief(raw, at) : null;
     const brief = parsed && parsed.ok && briefActive(parsed.brief, at) ? parsed.brief : null;
-    const concept = brief ? nextQueuedConcept(brief, { symbols: recent.symbols, names: recent.names }) : null;
+    const concept = brief ? nextQueuedConcept(brief, {
+      symbols: new Set([...recent.symbols, ...used.symbols]),
+      names: new Set([...(recent.names || []), ...used.names]),
+      slugs: used.slugs
+    }) : null;
     if (!concept) return presentGeneratedCoin(await fallbackConcept(recent), 'fallback');
     const art = conceptArt(concept.imagePath);
     writeBrief(briefFile(), markConceptStaged(brief, concept.id, at));
@@ -1042,7 +1115,8 @@ function createAutoLauncher(deps = {}) {
     metaBriefSummary,
     saveMetaBrief,
     clearMetaBrief,
-    generateCoin
+    generateCoin,
+    noteManualLaunch
   };
 }
 
