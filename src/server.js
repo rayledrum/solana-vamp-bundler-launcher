@@ -22,12 +22,14 @@ const { marketCapFromFeed } = require('../public/js/chartScale');
 const { safetyChecks } = require('./safetyChecks');
 const { createStore } = require('./research/store');
 const { loadMeta } = require('./research/meta');
+const { summarizeMetaWindow } = require('./research/metaSummary');
 const { freshState } = require('./research/exitLadder');
 const { ownLaunchSnipers } = require('./research/snipers');
 const {
   createAutoLauncher,
   executeSimLaunch,
-  assessTrackedMint
+  assessTrackedMint,
+  attachMetaBriefRoutes
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage } = require('./socialsPreview');
 const { createCollectorManager } = require('./collectorManager');
@@ -115,6 +117,15 @@ const autoLauncher = createAutoLauncher({
   }),
   assessMint: (mint) => assessTrackedMint(safetyChecks, mint),
   loadMeta: () => loadMeta({ store: createStore() }),
+  loadClusterSummary: () => {
+    const store = createStore();
+    return summarizeMetaWindow({
+      launches: store.readJsonl('launches.jsonl'),
+      snapshots: store.readJsonl('snapshots.jsonl'),
+      now: Date.now(),
+      windowMin: 60
+    });
+  },
   mutateVamp: (token) => vampScanner.generateVampMutation(token, 'spin'),
   subWalletLimit: () => walletManager.subWallets.length,
   exitLadderStatus: () => ({
@@ -1107,6 +1118,7 @@ app.get('/api/auto-launch/socials/:mint', (req, res) => {
 });
 
 collectorManager.mountRoutes(app);
+attachMetaBriefRoutes(app, autoLauncher);
 
 const PORT = config.PORT;
 async function startServer() {

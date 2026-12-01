@@ -4,6 +4,17 @@ const config = require('./config');
 const { ValidationError } = require('./validation');
 const { freshState } = require('./research/exitLadder');
 const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow } = require('./socialsPreview');
+const { topRisingCluster } = require('./research/metaSummary');
+const {
+  DEFAULT_FILE: DEFAULT_BRIEF_FILE,
+  normalizeBrief,
+  briefSummary,
+  nextQueuedConcept,
+  markConceptLaunched,
+  readBrief,
+  writeBrief,
+  clearBrief
+} = require('./research/metaBrief');
 
 // Exact status surfaced when the desk is in live mode.
 const LIVE_STATUS = 'Live mode: alerts only, auto-launch disabled';
@@ -440,6 +451,7 @@ function createAutoLauncher(deps = {}) {
       sourceMints: new Set(rows.map(row => row.sourceMint).filter(Boolean)),
       themes: new Set(rows.map(row => String(row.theme || '').toLowerCase()).filter(Boolean)),
       symbols: new Set(rows.map(row => String(row.symbol || '').toUpperCase()).filter(Boolean)),
+      names: new Set(rows.map(row => String(row.name || '').toLowerCase()).filter(Boolean)),
       mints: new Set(state.launches.map(row => row.mint).filter(Boolean))
     };
   }
@@ -500,7 +512,8 @@ function createAutoLauncher(deps = {}) {
       decisions: state.decisions.slice(-12),
       launches: state.launches.slice(-8).reverse().map(publicLaunchRow),
       alerts: state.alerts.slice(-8).reverse(),
-      exitLadder: typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null
+      exitLadder: typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null,
+      metaBrief: metaBriefSummary()
     };
   }
 
@@ -548,6 +561,9 @@ function createAutoLauncher(deps = {}) {
       launchRow.description = preview.description;
       launchRow.socialsPreview = preview;
       state.launches.push(launchRow);
+      if (decision.fromBrief && decision.briefConceptId) {
+        noteBriefLaunch(decision.briefConceptId, row.mint, row.at);
+      }
       if (state.launches.length > 50) state.launches.splice(0, state.launches.length - 50);
     }
     persist();
@@ -630,7 +646,81 @@ function createAutoLauncher(deps = {}) {
     return null;
   }
 
+  function briefFile() {
+    return deps.metaBriefFile || DEFAULT_BRIEF_FILE;
+  }
+
+  function metaBriefSummary() {
+    const raw = readBrief(briefFile());
+    if (!raw) return briefSummary(null, now());
+    const parsed = normalizeBrief(raw, now());
+    if (!parsed.ok) return briefSummary(null, now());
+    return briefSummary(parsed.brief, now());
+  }
+
+  function saveMetaBrief(input) {
+    const parsed = normalizeBrief(input, now());
+    if (!parsed.ok) throw new ValidationError(parsed.reason);
+    writeBrief(briefFile(), parsed.brief);
+    return briefSummary(parsed.brief, now());
+  }
+
+  function clearMetaBrief() {
+    clearBrief(briefFile());
+    return briefSummary(null, now());
+  }
+
+  function noteBriefLaunch(id, mint, at) {
+    const file = briefFile();
+    const raw = readBrief(file);
+    if (!raw) return;
+    const parsed = normalizeBrief(raw, at);
+    if (!parsed.ok) return;
+    writeBrief(file, markConceptLaunched(parsed.brief, id, { mint, at }));
+  }
+
+  function takeBriefConcept(recent) {
+    const raw = readBrief(briefFile());
+    if (!raw) return null;
+    const parsed = normalizeBrief(raw, now());
+    if (!parsed.ok || !parsed.brief) return null;
+    if (Date.parse(parsed.brief.expiresAt) <= now()) return null;
+    const concept = nextQueuedConcept(parsed.brief, {
+      symbols: recent.symbols,
+      names: recent.names || new Set()
+    });
+    if (!concept) return null;
+    const base = buildOriginalMetadata({ theme: parsed.brief.theme }, { recentSymbols: recent.symbols });
+    return {
+      ...base,
+      name: concept.name,
+      symbol: concept.symbol,
+      description: concept.description || parsed.brief.rationale || base.description,
+      theme: String(parsed.brief.theme || '').toLowerCase(),
+      source: 'meta',
+      fromBrief: true,
+      briefConceptId: concept.id
+    };
+  }
+
+  async function selectCluster(recent) {
+    if (typeof deps.loadClusterSummary !== 'function') return null;
+    try {
+      const summary = await deps.loadClusterSummary();
+      const cluster = topRisingCluster(summary);
+      if (!cluster || !(Number(cluster.momentum) >= state.config.minMetaScore)) return null;
+      if (recent.themes.has(String(cluster.theme || '').toLowerCase())) return null;
+      return specFrom(buildOriginalMetadata({ theme: cluster.theme }, { recentSymbols: recent.symbols }));
+    } catch (err) {
+      return null;
+    }
+  }
+
   async function selectMeta(recent) {
+    const brief = takeBriefConcept(recent);
+    if (brief) return { metadata: specFrom(brief), reason: null };
+    const cluster = await selectCluster(recent);
+    if (cluster) return { metadata: cluster, reason: null };
     if (typeof deps.loadMeta !== 'function') {
       return { metadata: null, reason: 'market quiet: no trending theme' };
     }
@@ -777,6 +867,8 @@ function createAutoLauncher(deps = {}) {
       mint: out.mint,
       description: selected.spec.description || '',
       image: selected.spec.image || null,
+      fromBrief: selected.spec.fromBrief === true,
+      briefConceptId: selected.spec.briefConceptId || null,
       exitLadderArmed: out.exitLadderArmed === true,
       skips: selected.skips
     });
@@ -855,8 +947,27 @@ function createAutoLauncher(deps = {}) {
     start,
     stop,
     runOnce,
-    socialsPreview
+    socialsPreview,
+    metaBriefSummary,
+    saveMetaBrief,
+    clearMetaBrief
   };
+}
+
+function attachMetaBriefRoutes(app, launcher) {
+  app.get('/api/auto-launch/meta-brief', (req, res) => {
+    res.json({ success: true, metaBrief: launcher.metaBriefSummary() });
+  });
+  app.post('/api/auto-launch/meta-brief', (req, res) => {
+    try {
+      const body = req.body || {};
+      const metaBrief = body.clear === true ? launcher.clearMetaBrief() : launcher.saveMetaBrief(body);
+      res.json({ success: true, metaBrief });
+    } catch (err) {
+      const status = err.statusCode || 400;
+      res.status(status).json({ error: err.message });
+    }
+  });
 }
 
 module.exports = {
@@ -872,5 +983,6 @@ module.exports = {
   holdingsFromLaunch,
   armSimExitLadder,
   executeSimLaunch,
-  createAutoLauncher
+  createAutoLauncher,
+  attachMetaBriefRoutes
 };

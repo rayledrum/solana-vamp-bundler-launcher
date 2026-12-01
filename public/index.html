@@ -701,6 +701,14 @@
               <input id="autoLaunchMinVol" type="number" min="0" step="1000" value="8000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:80px;font-size:11px;padding:4px 6px;">
             </label>
           </div>
+          <div id="metaBriefRow" style="margin-top:8px;padding-top:8px;border-top:1px solid #1a2338;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#78909c;">Meta Brief Queue</span>
+              <button type="button" data-fn="clearMetaBrief" style="font-size:10px;font-weight:800;padding:3px 8px;border-radius:6px;cursor:pointer;background:#111827;border:1px solid #1a2338;color:#94a3b8;">Clear Brief</button>
+            </div>
+            <div id="metaBriefSummary" style="margin-top:4px;font-size:10.5px;color:#94a3b8;">No active meta brief (using local detector)</div>
+            <div id="metaBriefList" style="margin-top:4px;font-size:10.5px;color:#cbd5e1;"></div>
+          </div>
           <div id="autoLaunchMeta" style="margin-top:6px;font-size:10.5px;color:#94a3b8;"></div>
           <div id="autoLaunchList" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
           <div id="collectorRow" style="margin-top:10px;padding-top:8px;border-top:1px solid #1a2338;">
