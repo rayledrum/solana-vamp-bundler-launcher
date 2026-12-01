@@ -264,6 +264,7 @@ function handleWsMessage(msg) {
       logTerminal(`✅ [Bundle Landed] Mint: ${msg.payload.mint} | Slot: ${msg.payload.slot} | Jito Tip: ${msg.payload.jitoTipSol} SOL`);
       showToast(`Landed! Mint: ${msg.payload.mint.slice(0, 8)}...`, 'success');
       state.activeToken = msg.payload.mint;
+      noteLocalSimLaunch(msg.payload);
       updateActiveTokenUi(msg.payload.mint);
       loadSubWallets();
       loadLiveStats();
@@ -499,11 +500,39 @@ function applyChartFeedStatus(payload) {
   paintChartFeed();
 }
 
+function noteLocalSimLaunch(payload) {
+  if (!payload || payload.simulation !== true || !payload.mint) return;
+  if (!state.simLaunchMints) state.simLaunchMints = {};
+  state.simLaunchMints[payload.mint] = true;
+}
+
+function isLocalSimLaunch(mint) {
+  return Boolean(mint && state.simLaunchMints && state.simLaunchMints[mint]);
+}
+
 function paintChartFeed() {
   const chip = document.getElementById('chartFeedStatus');
-  const reconnecting = Boolean(state.chartToken) && typeof ChartFeed !== 'undefined' && ChartFeed.isReconnecting(state.chartFeed, Date.now());
-  if (chip) chip.style.display = reconnecting ? 'inline-block' : 'none';
+  const status = typeof ChartFeed !== 'undefined'
+    ? ChartFeed.feedStatus(state.chartFeed, Date.now())
+    : { reconnecting: false, text: '', source: '' };
+  const show = Boolean(state.chartToken) && (status.text === 'SIM launch' || status.reconnecting);
+  if (chip) {
+    chip.textContent = status.text || 'feed reconnecting';
+    chip.style.display = show ? 'inline-block' : 'none';
+    if (status.text === 'SIM launch') {
+      chip.style.color = '#00d4ff';
+      chip.style.borderColor = 'rgba(0,212,255,0.45)';
+    } else {
+      chip.style.color = '#fbbf24';
+      chip.style.borderColor = 'rgba(251,191,36,0.45)';
+    }
+  }
+  if (state.chartToken && status.text === 'SIM launch') {
+    setChartSource(status.source);
+    return;
+  }
   if (state.simulationMode) return;
+  const reconnecting = status.reconnecting;
   const ageSec = state.lastChartTickAt ? Math.round((Date.now() - state.lastChartTickAt) / 1000) : null;
   const stale = reconnecting || (!state.chartFeedConnected && (ageSec == null || ageSec > 10));
   const label = state.chartFeedLabel || 'Helius bonding curve';
@@ -727,7 +756,10 @@ async function loadCandlesForToken(mint, options = {}) {
     state.chartEpoch = view.epoch;
     state.chartToken = mint;
     resetChartViewport();
-    if (typeof ChartFeed !== 'undefined') ChartFeed.watch(state.chartFeed, Date.now());
+    if (typeof ChartFeed !== 'undefined') {
+      if (isLocalSimLaunch(mint)) ChartFeed.markSimLaunch(state.chartFeed, null, Date.now());
+      else ChartFeed.watch(state.chartFeed, Date.now());
+    }
     if (!view.series.symbol) setChartSymbol(mint.slice(0, 4).toUpperCase());
     bindActiveSeries(view.series);
     renderTradeTape(view.series.trades);
@@ -738,6 +770,11 @@ async function loadCandlesForToken(mint, options = {}) {
     const data = await res.json();
     if (seq !== chartLoadSeq || state.chartToken !== mint) return;
     if (!res.ok) throw new Error(data.error || 'Candle request failed');
+    if (data.simulated) {
+      if (!state.simLaunchMints) state.simLaunchMints = {};
+      state.simLaunchMints[mint] = true;
+      if (typeof ChartFeed !== 'undefined') ChartFeed.markSimLaunch(state.chartFeed, data.priceNative, Date.now());
+    }
     const candles = Array.isArray(data.candles) ? data.candles : [];
     if (candles.length === 0) {
       chartBook.replaceSeries(mint, {
@@ -778,6 +815,11 @@ async function loadCandlesForToken(mint, options = {}) {
   }
   if (seq !== chartLoadSeq || state.chartToken !== mint) return;
   bindActiveSeries(chartBook.peek(mint));
+  if (isLocalSimLaunch(mint) && typeof ChartFeed !== 'undefined') {
+    const seeded = state.lastPrice;
+    ChartFeed.markSimLaunch(state.chartFeed, seeded, Date.now());
+    paintChartFeed();
+  }
 }
 
 const MAX_CHART_SAMPLES = 5000;
@@ -2243,7 +2285,9 @@ function paintSafety(report) {
   const verdict = (report && report.overall) || 'unknown';
   const headline = report && report.score != null ? `${verdict} · ${report.score}` : verdict;
   const ownPrefix = report && report.ownLaunch ? 'Own launch · ' : '';
-  score.textContent = ownPrefix + (unknownCount ? `${headline} · ${unknownCount} unknown` : headline);
+  score.textContent = report && report.simulated
+    ? (report.label || 'Simulated launch — not on-chain')
+    : ownPrefix + (unknownCount ? `${headline} · ${unknownCount} unknown` : headline);
   score.style.color = colors[verdict] || colors.unknown;
   const summary = document.getElementById('chartSafetySummary');
   if (summary) {
@@ -2422,6 +2466,11 @@ async function loadSafety(mint) {
     if (safetyPollMint !== mint) return;
     if (!res.ok) throw new Error(data.error || 'Safety check failed');
     paintSafety(data.report);
+    if (data.report && data.report.simulated) {
+      paintOriginBadge({ status: 'na', reason: 'Simulated launch — not on-chain' });
+      paintFarmRide({ eligible: false, reasons: ['Simulated launch — not on-chain'] });
+      return;
+    }
     if (data.report && data.report.pending && safetyPolls < 4 && safetyPollMint === mint) {
       safetyPolls += 1;
       setTimeout(() => { if (safetyPollMint === mint) loadSafety(mint); }, 4000);
@@ -2932,6 +2981,7 @@ async function executeLaunchBundle() {
     const launchData = await launchRes.json();
     if (launchData.success) {
       state.activeToken = launchData.mint;
+      noteLocalSimLaunch(launchData);
       updateActiveTokenUi(launchData.mint);
       logTerminal(`🎉 [Success] Atomic Bundle Landed! CA: ${launchData.mint}`);
       showToast(`Token launched & bundled! CA: ${launchData.mint.slice(0, 8)}...`, 'success');

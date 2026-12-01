@@ -592,22 +592,98 @@ function createSafetyChecks(options = {}) {
     writeJson(blacklistFile, data);
   }
 
+  function loadLaunched() {
+    const data = readJson(launchedFile, { mints: [], simulated: {} });
+    if (!Array.isArray(data.mints)) data.mints = [];
+    if (!data.simulated || typeof data.simulated !== 'object' || Array.isArray(data.simulated)) data.simulated = {};
+    return data;
+  }
+
   function isOwnLaunch(mint) {
-    const data = readJson(launchedFile, { mints: [] });
-    return Array.isArray(data.mints) && data.mints.includes(mint);
+    const data = loadLaunched();
+    return data.mints.includes(mint);
   }
 
   function listOwnLaunches() {
-    const data = readJson(launchedFile, { mints: [] });
-    return Array.isArray(data.mints) ? data.mints : [];
+    return loadLaunched().mints;
   }
 
-  function noteOwnLaunch(mint) {
+  function isSimLaunch(mint) {
+    if (!mint) return false;
+    return Object.prototype.hasOwnProperty.call(loadLaunched().simulated, mint);
+  }
+
+  function simLaunchMeta(mint) {
+    if (!isSimLaunch(mint)) return null;
+    return loadLaunched().simulated[mint];
+  }
+
+  function noteOwnLaunch(mint, meta) {
     if (!mint) return;
-    const data = readJson(launchedFile, { mints: [] });
-    const mints = Array.isArray(data.mints) ? data.mints : [];
-    if (!mints.includes(mint)) mints.push(mint);
-    writeJson(launchedFile, { mints });
+    const data = loadLaunched();
+    if (!data.mints.includes(mint)) data.mints.push(mint);
+    if (meta && meta.simulated === true) {
+      const curveSol = Number(meta.curveSol);
+      const priceSol = Number(meta.priceSol);
+      data.simulated[mint] = {
+        at: Date.now(),
+        curveSol: Number.isFinite(curveSol) ? curveSol : null,
+        priceSol: Number.isFinite(priceSol) && priceSol > 0 ? priceSol : null,
+        symbol: meta.symbol ? String(meta.symbol) : null,
+        name: meta.name ? String(meta.name) : null
+      };
+    }
+    writeJson(launchedFile, { mints: data.mints, simulated: data.simulated });
+  }
+
+  function simLaunchReport(mint) {
+    const checks = [
+      check('onchain', 'On-chain safety', 'na', 'Simulated launch — not on-chain')
+    ];
+    return {
+      mint,
+      ownLaunch: true,
+      simulated: true,
+      label: 'Simulated launch — not on-chain',
+      checkedAt: Date.now(),
+      overall: 'na',
+      score: null,
+      unknown: 0,
+      reds: 0,
+      pending: false,
+      creator: null,
+      blacklisted: false,
+      blacklistReason: null,
+      checks,
+      exitAlert: { action: null, reasons: null, armAfterPump: null },
+      topTraders: null,
+      auto: loadBlacklist().auto
+    };
+  }
+
+  function simLaunchChart(mint, timeframe, now = Date.now()) {
+    const meta = simLaunchMeta(mint);
+    if (!meta) return null;
+    const price = Number(meta.priceSol) > 0 ? Number(meta.priceSol) : null;
+    const tf = String(timeframe || '1m');
+    const candle = price
+      ? { time: now, open: price, high: price, low: price, close: price, volume: Number(meta.curveSol) || 0 }
+      : null;
+    return {
+      mint,
+      simulated: true,
+      source: 'Simulated',
+      symbol: meta.symbol || null,
+      name: meta.name || null,
+      priceNative: price,
+      servedRes: tf,
+      timeframe: tf,
+      candles: candle ? [candle] : [],
+      supplyUi: 1000000000,
+      supplySource: 'sim',
+      solUsd: null,
+      marketCapSol: price ? price * 1000000000 : null
+    };
   }
 
   function listBlacklist() {
@@ -752,6 +828,11 @@ function createSafetyChecks(options = {}) {
   async function report(mint) {
     const key = String(mint || '').trim();
     if (!key) throw new Error('A mint is required');
+    if (isSimLaunch(key)) {
+      const row = simLaunchReport(key);
+      cache.set(key, { at: Date.now(), report: row });
+      return row;
+    }
     const cached = cache.get(key);
     if (cached && Date.now() - cached.at < ttlMs) return cached.report;
 
@@ -1058,6 +1139,9 @@ function createSafetyChecks(options = {}) {
     report,
     buyBlockReason,
     isOwnLaunch,
+    isSimLaunch,
+    simLaunchMeta,
+    simLaunchChart,
     listOwnLaunches,
     noteOwnLaunch,
     listBlacklist,

@@ -23,10 +23,11 @@
   }
 
   function create() {
-    return { lastPrice: null, reserve: null, suspect: null, lastGoodAt: null, watchedAt: null, lastTickAt: null };
+    return { lastPrice: null, reserve: null, suspect: null, lastGoodAt: null, watchedAt: null, lastTickAt: null, simulated: false };
   }
 
   function watch(state, now) {
+    state.simulated = false;
     state.lastPrice = null;
     state.reserve = null;
     state.suspect = null;
@@ -47,11 +48,37 @@
     return state;
   }
 
+  // A mint this desk created in simulation has no bonding curve to subscribe to.
+  function markSimLaunch(state, price, now) {
+    state.simulated = true;
+    state.watchedAt = now;
+    const good = positive(price);
+    if (good) {
+      state.lastPrice = good;
+      state.reserve = good;
+      state.suspect = null;
+      state.lastGoodAt = now;
+      state.lastTickAt = now;
+    } else if (state.lastGoodAt == null) {
+      state.lastGoodAt = now;
+    }
+    return state;
+  }
+
   function isReconnecting(state, now, gapMs) {
+    if (state && state.simulated === true) return false;
     const gap = gapMs == null ? GAP_MS : gapMs;
     const since = state && (state.lastGoodAt != null ? state.lastGoodAt : state.watchedAt);
     if (since == null) return false;
     return now - since >= gap;
+  }
+
+  function feedStatus(state, now) {
+    if (state && state.simulated === true) {
+      return { reconnecting: false, text: 'SIM launch', source: 'Simulated' };
+    }
+    const reconnecting = isReconnecting(state, now);
+    return { reconnecting, text: reconnecting ? 'feed reconnecting' : '', source: '' };
   }
 
   function reservesPrice(trade) {
@@ -96,5 +123,5 @@
     return { plot: true, price, reason: 'ok', reconnecting: false };
   }
 
-  return { GAP_MS, OUTLIER_RATIO, create, watch, seed, consider, isReconnecting, reservesPrice, positive };
+  return { GAP_MS, OUTLIER_RATIO, create, watch, seed, markSimLaunch, consider, isReconnecting, feedStatus, reservesPrice, positive };
 });

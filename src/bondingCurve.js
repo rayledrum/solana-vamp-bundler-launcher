@@ -86,6 +86,15 @@ function curveState(realSolUi, globals = DEFAULT_GLOBAL) {
   };
 }
 
+function spotPrice(realSolUi, globals = DEFAULT_GLOBAL) {
+  const realLamports = BigInt(Math.max(0, Math.round(Number(realSolUi) * 1e9)));
+  const virtualSol = globals.initialVirtualSolReserves + realLamports;
+  const k = globals.initialVirtualSolReserves * globals.initialVirtualTokenReserves;
+  const virtualTokens = virtualSol > 0n ? k / virtualSol : globals.initialVirtualTokenReserves;
+  if (virtualTokens <= 0n || virtualSol <= 0n) return 0;
+  return (Number(virtualSol) / 1e9) / (Number(virtualTokens) / 1e6);
+}
+
 function tokensOutForSol(solAmount, currentRealSol = 0, globals = DEFAULT_GLOBAL) {
   const spend = BigInt(Math.max(0, Math.floor(Number(solAmount) * 1e9)));
   const already = BigInt(Math.max(0, Math.round(Number(currentRealSol) * 1e9)));
@@ -131,6 +140,7 @@ module.exports = {
   resetGlobalCache,
   bondingProgress,
   curveState,
+  spotPrice,
   tokensOutForSol,
   solOutForTokens,
   ammOut
