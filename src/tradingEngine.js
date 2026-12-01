@@ -241,7 +241,8 @@ class TradingEngine {
       position.solInvested = next.costBasisSol;
       this.positions.set(address, position);
     }
-    if (!walletManager.simulationMode) this.publishPnl(mint);
+    if (walletManager.simulationMode && position) position.source = 'sim';
+    this.publishPnl(mint);
   }
 
   noteOnChainTokens(address, mint, tokenAmount) {
@@ -279,6 +280,7 @@ class TradingEngine {
       const book = this.costBooks.get(key);
       if (book && book.costKnown === true) position.solInvested = book.costBasisSol;
     }
+    if (!walletManager.simulationMode) position.source = 'live';
     this.positions.set(address, position);
     walletManager.noteTokenBalance(address, mint, tokens);
   }
@@ -339,7 +341,7 @@ class TradingEngine {
   }
 
   noteMarketPrice(mint, price, meta = {}) {
-    if (meta.simulated || walletManager.simulationMode) return;
+    if (meta.simulated) return;
     if (!mint || mint !== this.activeToken) return;
     if (!Number.isFinite(price) || price <= 0) return;
     this.priceSol = price;
@@ -347,8 +349,23 @@ class TradingEngine {
     this.publishPnl(mint);
   }
 
+  // Same mark getLiveStats uses for a simulated holding. Reserves win when the
+  // curve snapshot is loaded. A spot price covers ticks that have not carried
+  // reserves. Nothing here reads the network.
+  simHoldingValue(tokens) {
+    const qty = Math.max(0, Number(tokens) || 0);
+    const quoted = this.simSolOut(qty);
+    if (quoted != null) return quoted;
+    if (this.priceMint === this.activeToken && Number(this.priceSol) > 0) return qty * Number(this.priceSol);
+    return pumpfun.calculateSellOutput(qty, this.simRealSol);
+  }
+
   publishPnl(mint) {
-    if (walletManager.simulationMode || !mint || mint !== this.activeToken) return;
+    if (!mint || mint !== this.activeToken) return;
+    if (walletManager.simulationMode) {
+      this.publishSimPnl(mint);
+      return;
+    }
     const price = this.priceMint === mint ? this.priceSol : null;
     const addresses = new Set(walletManager.walletList().map(wallet => wallet.publicKey.toBase58()));
     for (const key of this.costBooks.keys()) {
@@ -392,6 +409,79 @@ class TradingEngine {
         pnlSol,
         pnlPct,
         valueSol: price != null ? valueSol : null
+      }
+    });
+  }
+
+  publishSimPnl(mint) {
+    const price = this.priceMint === mint && Number(this.priceSol) > 0 ? Number(this.priceSol) : null;
+    const wallets = [];
+    let costBasisSol = 0;
+    let tokens = 0;
+    let valueSol = 0;
+    let realizedSol = 0;
+    let unknownCost = false;
+    for (const wallet of walletManager.walletList()) {
+      const address = wallet.publicKey.toBase58();
+      const position = this.positions.get(address);
+      if (position && position.source === 'live') {
+        wallets.push({
+          address,
+          tokens: 0,
+          costBasisSol: 0,
+          realizedSol: 0,
+          unrealizedSol: 0,
+          pnlSol: 0,
+          pnlPct: 0,
+          valueSol: 0,
+          costKnown: true
+        });
+        continue;
+      }
+      const held = position || { tokens: 0, solInvested: 0, costKnown: true };
+      const book = this.costBooks.get(this.bookKey(mint, address)) || emptyBook();
+      const qty = Math.max(0, Number(held.tokens) || 0);
+      const costKnown = held.costKnown !== false;
+      const invested = costKnown ? Number((Number(held.solInvested) || 0).toFixed(4)) : null;
+      const currentValue = Number(this.simHoldingValue(qty).toFixed(4));
+      const realized = costKnown ? Number((Number(book.realizedSol) || 0).toFixed(4)) : null;
+      const unrealized = costKnown ? Number((currentValue - invested).toFixed(4)) : null;
+      const pnlSol = unrealized;
+      const pnlPct = pnlSol == null || !(invested > 0) ? (costKnown ? 0 : null) : Number(((pnlSol / invested) * 100).toFixed(2));
+      wallets.push({
+        address,
+        tokens: qty,
+        costBasisSol: invested,
+        realizedSol: realized,
+        unrealizedSol: unrealized,
+        pnlSol,
+        pnlPct,
+        valueSol: currentValue,
+        costKnown
+      });
+      tokens += qty;
+      if (!costKnown && qty > 0) unknownCost = true;
+      else if (costKnown) {
+        valueSol += currentValue;
+        costBasisSol += invested;
+        realizedSol += realized;
+      }
+    }
+    const pnlSol = unknownCost ? null : Number((valueSol - costBasisSol).toFixed(4));
+    const pnlPct = pnlSol == null || costBasisSol <= 0 ? null : Number(((pnlSol / costBasisSol) * 100).toFixed(2));
+    this.broadcast('PNL_UPDATE', {
+      mint,
+      simulation: true,
+      priceSol: price,
+      wallets,
+      total: {
+        tokens,
+        costBasisSol: unknownCost ? null : Number(costBasisSol.toFixed(4)),
+        realizedSol: unknownCost ? null : Number(realizedSol.toFixed(4)),
+        unrealizedSol: pnlSol,
+        pnlSol,
+        pnlPct,
+        valueSol: Number(valueSol.toFixed(4))
       }
     });
   }
@@ -533,6 +623,7 @@ class TradingEngine {
     if (!initialInvestments.length && walletManager.simulationMode) this.restoreSimPositions(mint);
     else if (walletManager.simulationMode) this.persistSimMint(mint);
     this.broadcast('TOKEN_TRACKED', { mint, positionsCount: this.positions.size });
+    if (walletManager.simulationMode && mint) this.publishPnl(mint);
     this.connectPumpPortal(mint);
     if (this.onMintChange) this.onMintChange(mint);
   }
@@ -642,8 +733,7 @@ class TradingEngine {
     const valueOf = (tokens) => {
       if (livePrice != null) return tokens * livePrice;
       if (!walletManager.simulationMode) return 0;
-      const quoted = this.simSolOut(tokens);
-      return quoted != null ? quoted : pumpfun.calculateSellOutput(tokens, this.simRealSol);
+      return this.simHoldingValue(tokens);
     };
     const present = (address, position) => {
       const tokens = Math.max(0, Number(position.tokens) || 0);
@@ -839,7 +929,8 @@ class TradingEngine {
       this.positions.set(address, {
         tokens: Number(position.tokens) || 0,
         solInvested: Number(position.solInvested) || 0,
-        costKnown: position.costKnown !== false
+        costKnown: position.costKnown !== false,
+        source: 'sim'
       });
     }
     for (const [address, book] of Object.entries(saved.books || {})) {

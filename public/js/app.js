@@ -463,9 +463,19 @@ function applyLiveTokenUpdate(payload) {
 }
 
 function applyPnlUpdate(payload) {
-  if (state.simulationMode) return;
+  if (!payload) return;
   if (payload.mint && state.activeToken && payload.mint !== state.activeToken) return;
+  state.lastPnlAt = Date.now();
+  state.lastPnlMint = payload.mint || state.activeToken || null;
+  state.lastPnlTotal = payload.total || null;
   queueUi(() => paintPnl(payload));
+}
+
+function statsWouldClobberPnl(requestedMint, startedAt, stats) {
+  if (state.lastPnlMint && requestedMint && state.lastPnlMint !== requestedMint) return false;
+  if (state.lastPnlAt && startedAt && state.lastPnlAt >= startedAt) return true;
+  const socketKnown = state.lastPnlTotal && state.lastPnlTotal.pnlSol != null;
+  return Boolean(socketKnown && stats && stats.pnlSol == null);
 }
 
 function paintPnl(payload) {
@@ -497,6 +507,19 @@ function paintPnl(payload) {
   const invested = document.getElementById('deskInvestedDisplay');
   if (invested) invested.textContent = total.costBasisSol == null ? '—' : `${Number(total.costBasisSol).toFixed(4)} SOL`;
   const pnlDisplay = document.getElementById('deskPnlDisplay');
+  const pnlBadge = document.getElementById('deskPnlStatusBadge');
+  if (pnlBadge) {
+    if (total.pnlSol == null) {
+      pnlBadge.className = 'badge-pnl-green';
+      pnlBadge.textContent = 'COST UNKNOWN';
+    } else if (total.pnlSol >= 0) {
+      pnlBadge.className = 'badge-pnl-green';
+      pnlBadge.textContent = '▲ IN PROFIT';
+    } else {
+      pnlBadge.className = 'badge-pnl-red';
+      pnlBadge.textContent = '▼ DRAWDOWN';
+    }
+  }
   if (!pnlDisplay) return;
   if (total.pnlSol == null) {
     pnlDisplay.textContent = '—';
@@ -2099,6 +2122,7 @@ async function executeMatrixSell() {
 async function loadLiveStats() {
   const requestedMint = state.activeToken;
   const requestedEpoch = state.chartEpoch;
+  const startedAt = Date.now();
   try {
     const qs = requestedMint ? `?mint=${encodeURIComponent(requestedMint)}` : '';
     const res = await apiFetch(`/api/trading/stats${qs}`);
@@ -2119,6 +2143,7 @@ async function loadLiveStats() {
         complete: s.curveComplete
       });
 
+      if (!statsWouldClobberPnl(requestedMint, startedAt, s)) {
       document.getElementById('deskSolValueDisplay').innerText = `${s.currentSolValue} SOL`;
       document.getElementById('deskInvestedDisplay').innerText = s.totalSolInvested == null ? '—' : `${s.totalSolInvested} SOL`;
 
@@ -2141,6 +2166,7 @@ async function loadLiveStats() {
         pnlDisplay.className = 'text-2xl font-mono font-extrabold text-rose-400';
         pnlBadge.className = 'badge-pnl-red';
         pnlBadge.innerText = '▼ DRAWDOWN';
+      }
       }
       }
 
