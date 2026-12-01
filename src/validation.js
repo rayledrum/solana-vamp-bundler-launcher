@@ -46,7 +46,12 @@ function requirePositive(value, name, max) {
   return parsed;
 }
 
-function requireSolTradeAmount(value) {
+function requireManualSolAmount(value) {
+  return requirePositive(value, 'SOL amount');
+}
+
+function requireSolTradeAmount(value, options = {}) {
+  if (options && options.manual === true) return requireManualSolAmount(value);
   return requirePositive(value, 'SOL amount', config.MAX_SOL_PER_TRADE);
 }
 
@@ -174,6 +179,7 @@ module.exports = {
   ValidationError,
   parseStrictBoolean,
   requirePositive,
+  requireManualSolAmount,
   requireSolTradeAmount,
   launchCeilings,
   requireJitoTip,
