@@ -145,6 +145,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.hidden) return;
     loadAutoLaunchStatus();
     loadCollectorStatus();
+    loadFarmRideScanner();
   }, 5000);
   loadMasterWallet();
   loadSubWallets();
@@ -230,6 +231,10 @@ function handleWsMessage(msg) {
 
     case 'COLLECTOR_STATUS':
       paintCollector(msg.payload || {});
+      break;
+
+    case 'FARM_RIDE_UPDATE':
+      paintFarmRideScanner(msg.payload || {});
       break;
 
     case 'SIMULATION_TOGGLED':
@@ -2403,10 +2408,99 @@ async function saveFarmRide(enabled) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Farm ride setting failed');
-    showToast(enabled ? 'Sim farm ride on' : 'Farm ride off', 'info');
+    if (data.scanner) paintFarmRideScanner(data.scanner);
+    const live = data.scanner && data.scanner.mode === 'live';
+    showToast(enabled ? (live ? 'Farm ride alerts only in live' : 'Sim farm ride on') : 'Farm ride off', 'info');
   } catch (err) {
     const box = document.getElementById('farmRideEnabled');
     if (box) box.checked = false;
+    showToast(err.message, 'error');
+  }
+}
+
+function farmRideMoney(value) {
+  const amount = Number(value) || 0;
+  const sign = amount > 0 ? '+' : '';
+  return `${sign}${amount.toFixed(4)} SOL`;
+}
+
+function paintFarmRideScanner(data) {
+  if (!data || !document.getElementById('farmRidePill')) return;
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (value) => String(value == null ? '' : value);
+  const pill = document.getElementById('farmRidePill');
+  const live = data.mode === 'live';
+  const running = data.running === true;
+  pill.textContent = live ? 'Live (alerts only)' : (running ? 'Running (SIM)' : 'Stopped');
+  pill.style.color = live ? '#fbbf24' : (running ? '#00c48c' : '#94a3b8');
+  pill.style.borderColor = live ? 'rgba(251,191,36,0.45)' : (running ? 'rgba(0,196,140,0.45)' : '#334155');
+  const box = document.getElementById('farmRideEnabled');
+  if (box && document.activeElement !== box) box.checked = running;
+  const stats = data.stats || {};
+  const statsEl = document.getElementById('farmRideStats');
+  if (statsEl) {
+    const rate = stats.winRate == null ? '—' : `${Math.round(stats.winRate * 100)}%`;
+    statsEl.textContent = `Open: ${stats.openCount || 0} | Closed: ${stats.trades || 0} | Win rate: ${rate} | Net SIM PnL: ${farmRideMoney(stats.netPnlSol)}`;
+  }
+  const hint = document.getElementById('farmRideHint');
+  if (hint) {
+    hint.textContent = data.scannedCount ? '' : (data.lastMessage || '');
+  }
+  const host = document.getElementById('farmRideTrades');
+  if (!host) return;
+  host.innerHTML = '';
+  const rows = []
+    .concat((data.open || []).map(row => ({ ...row, open: true })))
+    .concat(data.closed || []);
+  rows.slice(0, 12).forEach((row) => {
+    const line = document.createElement('div');
+    line.style.cssText = 'padding:4px 0;border-top:1px solid #1a2338;cursor:pointer;';
+    const nowMcap = row.open ? row.lastMcapUsd : row.exitMcapUsd;
+    const pnl = row.open ? null : row.pnlPct;
+    const reason = row.open ? (row.entryReasons || []).slice(0, 2).join('; ') : (row.exitReasons || []).join('; ');
+    line.innerHTML = `<div>${esc(row.name || 'Coin')} (${esc('$' + (row.symbol || ''))})</div><div style="color:#94a3b8;">${esc(String(row.entryMcapUsd || '—'))} -> ${esc(String(nowMcap || '—'))} · ${esc(pnl == null ? 'open' : `${pnl}%`)} · ${esc(reason || '')}</div>`;
+    line.addEventListener('click', () => trackAutoMint(row.mint));
+    host.appendChild(line);
+  });
+}
+
+async function loadFarmRideScanner() {
+  if (!document.getElementById('farmRidePill')) return;
+  try {
+    const res = await apiFetch('/api/research/farm-ride/scanner');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    paintFarmRideScanner(data);
+  } catch (err) { /* the next poll retries */ }
+}
+
+async function runFarmRideScan() {
+  try {
+    const res = await apiFetch('/api/research/farm-ride/scanner/run-once', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Farm ride scan failed');
+    paintFarmRideScanner(data);
+    showToast(data.lastMessage || 'Scan finished', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function resetFarmRideScanner() {
+  try {
+    const res = await apiFetch('/api/research/farm-ride/scanner/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Farm ride reset failed');
+    paintFarmRideScanner(data);
+    showToast('SIM farm-ride history cleared', 'info');
+  } catch (err) {
     showToast(err.message, 'error');
   }
 }

@@ -33,6 +33,7 @@ const {
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage } = require('./socialsPreview');
 const { createCollectorManager } = require('./collectorManager');
+const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -106,6 +107,13 @@ const collectorManager = createCollectorManager({
 });
 collectorManager.attachShutdownHooks();
 server.on('close', () => collectorManager.shutdown());
+
+const farmRideScanner = createFarmRideScanner({
+  isSimulation: () => walletManager.simulationMode === true,
+  readResearch: defaultReadResearch,
+  stateFile: path.join(__dirname, '..', 'data', 'farm-ride-sim.json'),
+  onUpdate: (status) => broadcast({ type: 'FARM_RIDE_UPDATE', payload: status })
+});
 
 const autoLauncher = createAutoLauncher({
   isSimulation: () => walletManager.simulationMode === true,
@@ -806,6 +814,8 @@ app.get('/api/research/origin/:mint', async (req, res) => {
   }
 });
 
+farmRideScanner.mountRoutes(app);
+
 app.get('/api/research/farm-ride/:mint', (req, res) => {
   try {
     const mint = requireMint(req.params.mint);
@@ -825,8 +835,10 @@ app.get('/api/research/farm-ride/:mint', (req, res) => {
 
 app.post('/api/research/farm-ride', (req, res) => {
   try {
-    tradingEngine.farmRideEnabled = Boolean(req.body && req.body.enabled);
-    res.json({ success: true, enabled: tradingEngine.farmRideEnabled, simulation: walletManager.simulationMode });
+    const enabled = Boolean(req.body && req.body.enabled);
+    tradingEngine.farmRideEnabled = enabled;
+    const scanner = enabled ? farmRideScanner.start() : farmRideScanner.stop();
+    res.json({ success: true, enabled, simulation: walletManager.simulationMode, scanner });
   } catch (err) {
     sendError(res, err);
   }
