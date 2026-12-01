@@ -65,7 +65,13 @@ async function runCollect(options = {}) {
       dex = null;
     }
     try {
-      const chart = await require('../pumpfun').getChartCandles(mint, '1m');
+      const pumpfun = require('../pumpfun');
+      const { geckoGate } = require('../geckoGate');
+      const pump = await pumpfun.getPumpChartCandles(mint, '1m');
+      let chart = pump && pump.candles && pump.candles.length ? pump : null;
+      if (!chart && !geckoGate.cooling() && !geckoGate.missed(`mint:${mint}`)) {
+        chart = await pumpfun.getGeckoChartCandles(mint, '1m');
+      }
       candles = chart && chart.candles;
       const close = chart && chart.priceNative;
       const priceUsd = dex && Number(dex.priceUsd);
