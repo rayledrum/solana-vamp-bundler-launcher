@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
 const { VampScanner, retryAfterMs } = require('../src/vampScanner');
+const { geckoGate } = require('../src/geckoGate');
 
 function rateLimit(retryAfter) {
   const err = new Error('Request failed with status code 429');
@@ -10,28 +11,29 @@ function rateLimit(retryAfter) {
 }
 
 function scanner() {
+  geckoGate.reset();
   const instance = new VampScanner();
   let clock = 0;
   const sleeps = [];
-  instance.now = () => clock;
-  instance.sleep = async (ms) => {
+  const now = () => clock;
+  const sleep = async (ms) => {
     sleeps.push(ms);
     clock += ms;
   };
-  instance.geckoIntervalMs = 1000;
-  instance.geckoNextAt = 0;
-  instance.geckoChain = Promise.resolve();
-  instance.geckoCooldownUntil = 0;
-  instance.geckoCooldownLogged = false;
-  return { instance, sleeps, clock: () => clock };
+  instance.now = now;
+  instance.sleep = sleep;
+  geckoGate.now = now;
+  geckoGate.sleep = sleep;
+  return { instance, sleeps, clock: () => clock, advance: (ms) => { clock += ms; } };
 }
 
-test('Retry-After is honored and capped', () => {
+test('Retry-After is honored without the old 8 second cap', () => {
   const err = rateLimit(2);
-  assert.equal(retryAfterMs(err, 0, 8000), 2000);
-  assert.equal(retryAfterMs(rateLimit(90), 0, 8000), 8000);
+  assert.equal(retryAfterMs(err, 0), 2000);
+  assert.equal(retryAfterMs(rateLimit(90), 0), 90000);
   const dated = rateLimit(new Date(5000).toUTCString());
-  assert.equal(retryAfterMs(dated, 1000, 8000), 4000);
+  assert.equal(retryAfterMs(dated, 1000), 4000);
+  assert.equal(retryAfterMs({ response: { status: 429, headers: {} } }, 0), null);
 });
 
 test('GeckoTerminal pages are spaced so a scan does not burst the free limit', async () => {
@@ -45,38 +47,15 @@ test('GeckoTerminal pages are spaced so a scan does not burst the free limit', a
   try {
     await instance.cachedGet('https://api.geckoterminal.com/api/v2/networks/solana/dexes/pumpswap/pools?page=2');
     await instance.cachedGet('https://api.geckoterminal.com/api/v2/networks/solana/dexes/pumpswap/pools?page=3');
-    assert.deepEqual(times, [0, 1000]);
+    assert.deepEqual(times, [0, 2500]);
   } finally {
     axios.get = original;
+    geckoGate.reset();
   }
 });
 
-test('a 429 is retried once using Retry-After and then a page is not logged', async () => {
-  const { instance, sleeps } = scanner();
-  const originalGet = axios.get;
-  const originalWarn = console.warn;
-  const warns = [];
-  let calls = 0;
-  console.warn = (...args) => warns.push(args.join(' '));
-  axios.get = async (url) => {
-    calls += 1;
-    if (String(url).includes('page=3') && calls < 2) throw rateLimit(2);
-    return { data: { data: [], included: [] } };
-  };
-  try {
-    const tokens = await instance.getGeckoPools('pumpswap', [3], 'pumpswap');
-    assert.equal(calls, 2);
-    assert.deepEqual(sleeps, [2000]);
-    assert.equal(warns.length, 0);
-    assert.equal(Array.isArray(tokens), true);
-  } finally {
-    axios.get = originalGet;
-    console.warn = originalWarn;
-  }
-});
-
-test('a 429 that keeps failing backs off once and skips the next page quietly', async () => {
-  const { instance } = scanner();
+test('a 429 honors Retry-After and does not send the next page during the cooldown', async () => {
+  const { instance, advance } = scanner();
   const originalGet = axios.get;
   const originalWarn = console.warn;
   const warns = [];
@@ -84,18 +63,51 @@ test('a 429 that keeps failing backs off once and skips the next page quietly', 
   console.warn = (...args) => warns.push(args.join(' '));
   axios.get = async () => {
     calls += 1;
-    throw rateLimit(1);
+    throw rateLimit(2);
   };
   try {
     const tokens = await instance.getGeckoPools('pumpswap', [2, 3], 'pumpswap');
-    assert.equal(calls, 3);
+    assert.equal(calls, 1);
     assert.deepEqual(tokens, []);
     assert.equal(warns.length, 1);
-    assert.match(warns[0], /GeckoTerminal rate limited; backing off/);
-    assert.equal(warns.some(line => line.includes('page 3 failed')), false);
-    assert.equal(warns.some(line => line.includes('page 2 failed')), false);
+    assert.match(warns[0], /backing off 2s/);
+    advance(1999);
+    await instance.getGeckoPools('pumpswap', [4], 'pumpswap');
+    assert.equal(calls, 1);
+    assert.equal(warns.length, 1);
   } finally {
     axios.get = originalGet;
     console.warn = originalWarn;
+    geckoGate.reset();
+  }
+});
+
+test('a 429 without Retry-After backs off for 60s and logs once', async () => {
+  const { instance, advance } = scanner();
+  const originalGet = axios.get;
+  const originalWarn = console.warn;
+  const warns = [];
+  let calls = 0;
+  console.warn = (...args) => warns.push(args.join(' '));
+  axios.get = async () => {
+    calls += 1;
+    const err = new Error('Request failed with status code 429');
+    err.response = { status: 429, headers: {} };
+    throw err;
+  };
+  try {
+    const tokens = await instance.getGeckoPools('pumpswap', [2, 3], 'pumpswap');
+    assert.equal(calls, 1);
+    assert.deepEqual(tokens, []);
+    assert.equal(warns.length, 1);
+    assert.match(warns[0], /backing off 60s/);
+    advance(16_000);
+    await instance.getGeckoPools('pumpswap', [4], 'pumpswap');
+    assert.equal(calls, 1);
+    assert.equal(warns.length, 1);
+  } finally {
+    axios.get = originalGet;
+    console.warn = originalWarn;
+    geckoGate.reset();
   }
 });

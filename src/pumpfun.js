@@ -14,6 +14,7 @@ const config = require('./config');
 const { curveState, tokensOutForSol, solOutForTokens } = require('./bondingCurve');
 const { readMintMetadata } = require('./tokenMetadata');
 const { fetchPumpJson } = require('./pumpApi');
+const { geckoGate, isQuietGecko } = require('./geckoGate');
 
 const TOTAL_SUPPLY = 1000000000;
 
@@ -164,25 +165,33 @@ class PumpFunService {
 
   // Fallback when Pump.fun has no bars. Minute OHLCV only.
   async getGeckoChartCandles(mint, timeframe) {
+    try {
+      return await this.readGeckoChartCandles(mint, timeframe);
+    } catch (err) {
+      if (!isQuietGecko(err)) console.warn('[PumpFun] GeckoTerminal candle fetch failed:', err.message);
+      return null;
+    }
+  }
+
+  async readGeckoChartCandles(mint, timeframe) {
     const aggregate = timeframe === '5m' ? 5 : 1;
-    const poolsRes = await axios.get(
+    const pools = await geckoGate.get(
       `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${mint}/pools?page=1`,
-      { timeout: 8000, headers: { Accept: 'application/json' } }
+      { missKey: `mint:${mint}` }
     );
-    const pools = poolsRes.data?.data || [];
-    const solPool = pools.find(p => String(p.attributes?.name || '').endsWith('/ SOL')) || pools[0];
+    const rows = pools?.data || [];
+    const solPool = rows.find(p => String(p.attributes?.name || '').endsWith('/ SOL')) || rows[0];
     const poolAddress = solPool?.attributes?.address;
     if (!poolAddress) return null;
-    const ohlcvRes = await axios.get(
+    const ohlcv = await geckoGate.get(
       `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/ohlcv/minute`,
       {
-        timeout: 8000,
-        headers: { Accept: 'application/json' },
+        missKey: `pool:${poolAddress}`,
         params: { aggregate, limit: 80, currency: 'token', token: 'base' }
       }
     );
-    const meta = ohlcvRes.data?.meta?.base || {};
-    const list = ohlcvRes.data?.data?.attributes?.ohlcv_list || [];
+    const meta = ohlcv?.meta?.base || {};
+    const list = ohlcv?.data?.attributes?.ohlcv_list || [];
     const candles = this.normalizeCandles(list.slice().reverse().map(row => ({
       time: Number(row[0]) * 1000,
       open: Number(row[1]),
@@ -261,7 +270,7 @@ class PumpFunService {
         return result;
       }
     } catch (err) {
-      console.warn('[PumpFun] GeckoTerminal candle fetch failed:', err.message);
+      if (!isQuietGecko(err)) console.warn('[PumpFun] GeckoTerminal candle fetch failed:', err.message);
     }
 
     result.candles = [];
