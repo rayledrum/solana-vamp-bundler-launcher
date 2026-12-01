@@ -15,6 +15,7 @@ const { fetchHttpsImage, sendConceptImage, readConceptImage } = require('./safeI
 const { applySimulationChange, ignoredModeMessage } = require('./simulationMode');
 const { LiveAccountFeed } = require('./liveFeed');
 const { CurveFeed } = require('./curveFeed');
+const { readOnlyFeedsForMint, accountFeedEnabled } = require('./chartFeedMode');
 const { resolveMintTokenProgram, readMintSupply } = require('./tokenAccounts');
 const { readPumpGlobal, spotPrice } = require('./bondingCurve');
 const { PumpSwapFeed } = require('./pumpSwap');
@@ -181,9 +182,17 @@ const autoLauncher = createAutoLauncher({
   })
 });
 
+function chartFeedsLive() {
+  const mint = tradingEngine.activeToken;
+  return readOnlyFeedsForMint({
+    mint,
+    localSim: Boolean(mint && tradingEngine.isLocalSimMint(mint))
+  });
+}
+
 const liveFeed = new LiveAccountFeed({
   connection: walletManager.connection,
-  isLive: () => !walletManager.simulationMode,
+  isLive: () => accountFeedEnabled(walletManager.simulationMode),
   onSol: (row) => {
     walletManager.noteLiveSol(row.address, row.liveBalance);
     broadcast({ type: 'BALANCE_UPDATE', payload: row });
@@ -201,7 +210,7 @@ const liveFeed = new LiveAccountFeed({
 
 const pumpSwap = new PumpSwapFeed({
   connection: walletManager.connection,
-  isLive: () => !walletManager.simulationMode,
+  isLive: () => chartFeedsLive(),
   onPrice: (tick) => tradingEngine.ingestCurvePrice(tick),
   onTrade: (trade) => tradingEngine.ingestExternalTrade(trade),
   onStatus: (status) => {
@@ -214,7 +223,7 @@ const pumpSwap = new PumpSwapFeed({
 const curveFeed = new CurveFeed({
   connection: walletManager.connection,
   programId: config.PUMP_PROGRAM_ID,
-  isLive: () => !walletManager.simulationMode,
+  isLive: () => chartFeedsLive(),
   onPrice: (tick) => tradingEngine.ingestCurvePrice(tick),
   onTrade: (trade) => tradingEngine.ingestExternalTrade(trade),
   onStatus: (status) => {
@@ -249,13 +258,47 @@ function paceLiveStep() {
   return new Promise(resolve => setTimeout(resolve, 150));
 }
 
-// Switching to live does not rerun the startup provider probe. The reads and
-// subscriptions below are staggered so one burst cannot look like an outage.
-async function syncLiveFeed() {
-  if (walletManager.simulationMode) {
-    liveFeed.stop();
+function syncChartFeed() {
+  const mint = tradingEngine.activeToken || null;
+  if (!chartFeedsLive()) {
     curveFeed.stop();
-    if (tradingEngine.activeToken) tradingEngine.requestChainSnapshot(tradingEngine.activeToken);
+    return;
+  }
+  curveFeed.setMint(mint);
+  curveFeed.start();
+}
+
+function sendTo(ws, type, payload) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type, payload, timestamp: Date.now() }));
+}
+
+function seedViewerChart(ws) {
+  const mint = tradingEngine.activeToken;
+  if (!mint || !chartFeedsLive()) return;
+  const subscribed = !curveFeed.stopped && (curveFeed.accountSub != null || Boolean(curveFeed.pumpSwap && curveFeed.pumpSwap.running));
+  sendTo(ws, 'FEED_STATUS', {
+    channel: 'chart',
+    connected: subscribed,
+    label: curveFeed.source,
+    mint: curveFeed.mint
+  });
+  if (tradingEngine.curve && tradingEngine.curve.mint === mint) {
+    sendTo(ws, 'CURVE_PROGRESS', tradingEngine.curve);
+  }
+  const tick = tradingEngine.latestChartTick();
+  if (tick) sendTo(ws, 'PUBLIC_TRADE', tick);
+  curveFeed.snapshot(mint).catch(() => {});
+}
+
+// Switching to live does not rerun the startup provider probe. Wallet account
+// reads stay staggered. The read-only chart sockets start immediately in both
+// modes so a quiet or simulated desk still tracks the real curve.
+async function syncLiveFeed() {
+  syncChartFeed();
+  if (!accountFeedEnabled(walletManager.simulationMode)) {
+    liveFeed.stop();
+    if (chartFeedsLive()) tradingEngine.requestChainSnapshot(tradingEngine.activeToken);
     return;
   }
   if (tradingEngine.activeToken) {
@@ -285,8 +328,7 @@ async function syncLiveFeed() {
     console.warn('[Tokens] Account resync failed:', err.message);
   }
   await paceLiveStep();
-  curveFeed.setMint(tradingEngine.activeToken);
-  curveFeed.start();
+  syncChartFeed();
 }
 tradingEngine.onMintChange = () => {
   publishRpcWatch();
@@ -359,6 +401,7 @@ wss.on('connection', ws => {
       simulation: walletManager.simulationMode
     }
   }));
+  seedViewerChart(ws);
 });
 
 let lastSlotReadAt = 0;

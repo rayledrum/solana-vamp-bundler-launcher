@@ -197,7 +197,10 @@ function connectWebSocket() {
       state.ws.send(JSON.stringify({ type: 'VISIBILITY', hidden: document.hidden }));
     } catch (err) { /* the socket is still opening */ }
     state.appWsOpen = true;
+    if (typeof ChartFeed !== 'undefined') ChartFeed.noteConnection(state.chartFeed, true, 'browser');
     renderFeedStatus();
+    paintChartFeed();
+    reseedTrackedChart();
     logTerminal('[WebSocket] Connected to real-time Helius & Jito telemetry');
   };
 
@@ -217,7 +220,9 @@ function connectWebSocket() {
   state.ws.onclose = () => {
     state.appWsOpen = false;
     state.feedConnected = false;
+    if (typeof ChartFeed !== 'undefined') ChartFeed.noteConnection(state.chartFeed, false, 'browser');
     renderFeedStatus();
+    paintChartFeed();
     logTerminal('[WebSocket] Connection closed. Reconnecting in 3s...');
     setTimeout(connectWebSocket, 3000);
   };
@@ -506,10 +511,17 @@ function paintPnl(payload) {
 }
 
 function applyChartFeedStatus(payload) {
-  if (payload.channel === 'pumpportal' && payload.message) {
-    logTerminal(`[PumpPortal] ${payload.message}`);
-    const el = document.getElementById('chartSourceDisplay');
-    if (el) el.title = payload.message;
+  if (!payload) return;
+  if (typeof ChartFeed !== 'undefined') {
+    ChartFeed.noteConnection(state.chartFeed, payload.connected !== false, payload.channel || 'chart');
+  }
+  if (payload.channel === 'pumpportal') {
+    if (payload.message) {
+      logTerminal(`[PumpPortal] ${payload.message}`);
+      const el = document.getElementById('chartSourceDisplay');
+      if (el) el.title = payload.message;
+    }
+    paintChartFeed();
     return;
   }
   state.chartFeedConnected = payload.connected !== false;
@@ -548,12 +560,10 @@ function paintChartFeed() {
     setChartSource(status.source);
     return;
   }
-  if (state.simulationMode) return;
-  const reconnecting = status.reconnecting;
-  const ageSec = state.lastChartTickAt ? Math.round((Date.now() - state.lastChartTickAt) / 1000) : null;
-  const stale = reconnecting || (!state.chartFeedConnected && (ageSec == null || ageSec > 10));
+  if (!state.chartToken) return;
   const label = state.chartFeedLabel || 'Helius bonding curve';
-  setChartSource(stale ? `feed: ${label} · reconnecting` : `feed: ${label} · live`);
+  if (status.reconnecting) setChartSource(`feed: ${label} · reconnecting`);
+  else if (state.chartFeedConnected) setChartSource(`feed: ${label} · live`);
 }
 
 function renderFeedStatus() {
@@ -748,6 +758,12 @@ function setChartSource(source) {
 }
 
 let chartLoadSeq = 0;
+
+function reseedTrackedChart() {
+  const mint = state.chartToken;
+  if (!mint || isLocalSimLaunch(mint)) return;
+  loadCandlesForToken(mint, { clear: false });
+}
 
 function bindActiveSeries(series) {
   applySeriesView(series);
@@ -4818,6 +4834,15 @@ function priceFromTrade(trade) {
   return null;
 }
 
+function chartTradeMuted(trade) {
+  if (!trade) return true;
+  if (trade.chartPrice === false) return true;
+  if (trade.chartPrice === true) return false;
+  if (trade.source !== 'PumpPortal') return false;
+  const channels = state.chartFeed && state.chartFeed.channels;
+  return Boolean(channels && channels.chart === true);
+}
+
 function renderTradeTape(trades) {
   clearLiveTradeTape();
   (trades || []).forEach((trade) => {
@@ -4826,15 +4851,20 @@ function renderTradeTape(trades) {
 }
 
 function applyPublicTradePrice(trade, mint) {
-  if (!mint) return;
+  if (!mint || chartTradeMuted(trade)) {
+    if (mint) paintChartFeed();
+    return;
+  }
   const tradePrice = ChartBook.publicTradePrice(trade);
   const reserve = typeof ChartFeed !== 'undefined' ? ChartFeed.reservesPrice(trade) : null;
+  const onChain = trade.onChain === true;
   const decision = typeof ChartFeed !== 'undefined'
     ? ChartFeed.consider(state.chartFeed, {
       price: tradePrice,
       reservePrice: reserve,
       at: Number(trade && trade.timestamp) || Date.now(),
-      now: Date.now()
+      now: Date.now(),
+      onChain
     })
     : { plot: tradePrice > 0, price: tradePrice };
   paintChartFeed();
@@ -4993,5 +5023,4 @@ function renderTradeTick(trade) {
   }
 
   if (!trade._replay) applyPublicTradePrice(trade, mint || state.chartToken);
-  if (!trade._replay && (!mint || mint === state.chartToken)) renderCandlestickChart();
 }

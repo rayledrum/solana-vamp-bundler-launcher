@@ -9,6 +9,7 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const GAP_MS = 5000;
+  const SKEW_MS = 15000;
   const OUTLIER_RATIO = 2;
 
   function positive(value) {
@@ -23,7 +24,40 @@
   }
 
   function create() {
-    return { lastPrice: null, reserve: null, suspect: null, lastGoodAt: null, watchedAt: null, lastTickAt: null, simulated: false };
+    return {
+      lastPrice: null,
+      reserve: null,
+      suspect: null,
+      lastGoodAt: null,
+      watchedAt: null,
+      lastTickAt: null,
+      lastReceiptAt: null,
+      simulated: false,
+      connected: null,
+      channels: {}
+    };
+  }
+
+  function connectionState(state) {
+    if (!state) return null;
+    const channels = state.channels;
+    if (!channels) {
+      if (state.connected === true) return true;
+      if (state.connected === false) return false;
+      return null;
+    }
+    if (channels.browser === false) return false;
+    if (channels.chart === true || channels.pumpportal === true) return true;
+    if (channels.chart === false && channels.pumpportal !== true) return false;
+    return null;
+  }
+
+  function noteConnection(state, connected, channel) {
+    if (!state) return state;
+    if (!state.channels) state.channels = {};
+    state.channels[String(channel || 'chart')] = connected !== false;
+    state.connected = connectionState(state);
+    return state;
   }
 
   function watch(state, now) {
@@ -44,7 +78,7 @@
     state.reserve = good;
     state.suspect = null;
     state.lastGoodAt = now;
-    state.lastTickAt = now;
+    if (state.lastTickAt == null) state.lastTickAt = now;
     return state;
   }
 
@@ -66,11 +100,23 @@
   }
 
   function isReconnecting(state, now, gapMs) {
-    if (state && state.simulated === true) return false;
+    if (!state || state.simulated === true) return false;
+    const link = connectionState(state);
+    if (link === true) return false;
+    if (link === false) return true;
+    if (state.lastGoodAt != null) return false;
     const gap = gapMs == null ? GAP_MS : gapMs;
-    const since = state && (state.lastGoodAt != null ? state.lastGoodAt : state.watchedAt);
+    const since = state.watchedAt;
     if (since == null) return false;
     return now - since >= gap;
+  }
+
+  function sourceStamp(at, now) {
+    let stamp = Number(at);
+    if (!Number.isFinite(stamp) || stamp <= 0) return now;
+    if (stamp >= 1e9 && stamp < 1e12) stamp *= 1000;
+    if (stamp > now + SKEW_MS) return now;
+    return stamp;
   }
 
   function feedStatus(state, now) {
@@ -92,9 +138,10 @@
   function consider(state, tick) {
     const now = Number(tick && tick.now) || 0;
     const reconnecting = isReconnecting(state, now);
+    const onChain = Boolean(tick && (tick.onChain === true || tick.trusted === true));
     const reserve = positive(tick && tick.reservePrice);
     if (reserve) {
-      if (!state.reserve || !far(reserve, state.reserve)) {
+      if (onChain || !state.reserve || !far(reserve, state.reserve)) {
         state.reserve = reserve;
         state.suspect = null;
       } else if (state.suspect && !far(reserve, state.suspect)) {
@@ -105,12 +152,15 @@
       }
     }
     const price = positive(tick && tick.price);
-    const at = tick && tick.at != null ? Number(tick.at) : now;
+    const at = sourceStamp(tick && tick.at != null ? tick.at : now, now);
     if (!price) {
       return { plot: false, price: state.lastPrice, reason: 'empty', reconnecting };
     }
-    if (state.lastTickAt != null && at < state.lastTickAt) {
-      return { plot: false, price: state.lastPrice, reason: 'stale', reconnecting };
+    if (state.lastTickAt != null && at + SKEW_MS < state.lastTickAt) {
+      const freshOnChain = onChain && Math.abs(now - at) <= SKEW_MS;
+      if (!freshOnChain) {
+        return { plot: false, price: state.lastPrice, reason: 'stale', reconnecting };
+      }
     }
     const reference = state.reserve || state.lastPrice;
     if (reference && far(price, reference)) {
@@ -118,10 +168,25 @@
     }
     state.lastPrice = price;
     state.lastGoodAt = now;
-    state.lastTickAt = at;
+    state.lastTickAt = Math.max(state.lastTickAt || 0, at);
+    state.lastReceiptAt = now;
     if (!state.reserve) state.reserve = price;
     return { plot: true, price, reason: 'ok', reconnecting: false };
   }
 
-  return { GAP_MS, OUTLIER_RATIO, create, watch, seed, markSimLaunch, consider, isReconnecting, feedStatus, reservesPrice, positive };
+  return {
+    GAP_MS,
+    SKEW_MS,
+    OUTLIER_RATIO,
+    create,
+    watch,
+    seed,
+    markSimLaunch,
+    noteConnection,
+    consider,
+    isReconnecting,
+    feedStatus,
+    reservesPrice,
+    positive
+  };
 });

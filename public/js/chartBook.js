@@ -70,9 +70,24 @@
         if (!mint) return null;
         const series = ensure(mint);
         const incoming = next || {};
-        series.samples = Array.isArray(incoming.samples) ? incoming.samples : [];
+        const historic = Array.isArray(incoming.samples) ? incoming.samples : [];
+        const newestHistoric = historic.reduce((max, sample) => {
+          const time = Number(sample && sample.time);
+          return Number.isFinite(time) ? Math.max(max, time) : max;
+        }, 0);
+        const live = (series.samples || []).filter((sample) => {
+          const time = Number(sample && sample.time);
+          if (!Number.isFinite(time)) return false;
+          if (!historic.length) return true;
+          return time > newestHistoric;
+        });
+        series.samples = historic.concat(live);
+        if (series.samples.length > MAX_SAMPLES) {
+          series.samples.splice(0, series.samples.length - MAX_SAMPLES);
+        }
         series.sampleMs = incoming.sampleMs == null ? series.sampleMs : incoming.sampleMs;
-        series.lastPrice = Number(incoming.lastPrice) || 0;
+        const last = series.samples.length ? series.samples[series.samples.length - 1] : null;
+        series.lastPrice = last && Number(last.close) > 0 ? Number(last.close) : (Number(incoming.lastPrice) || 0);
         series.source = incoming.source || '';
         if (incoming.symbol) series.symbol = incoming.symbol;
         if (Number(incoming.supplyUi) > 0 && (incoming.supplySource === 'mint' || series.supplySource !== 'mint')) {

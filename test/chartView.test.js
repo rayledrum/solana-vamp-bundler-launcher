@@ -83,10 +83,13 @@ test('a gap or a single outlier keeps the last good price', () => {
   const outlier = ChartFeed.consider(feed, { price: 0.00001, reservePrice: 0.000025, now: 2000 });
   assert.equal(outlier.plot, false);
   assert.equal(outlier.reason, 'outlier');
-  const stale = ChartFeed.consider(feed, { price: 0.000024, at: 500, now: 3000 });
-  assert.equal(stale.reason, 'stale');
+  const skewed = ChartFeed.consider(feed, { price: 0.000024, at: 500, now: 3000 });
+  assert.equal(skewed.plot, true);
+  assert.equal(skewed.reason, 'ok');
   const ok = ChartFeed.consider(feed, { price: 0.000026, reservePrice: 0.000025, now: 4000, at: 4000 });
   assert.equal(ok.plot, true);
-  assert.equal(ChartFeed.isReconnecting(feed, 4000 + ChartFeed.GAP_MS), true);
-  assert.equal(ChartFeed.isReconnecting(feed, 4000 + 1000), false);
+  assert.equal(ChartFeed.isReconnecting(feed, 4000 + ChartFeed.GAP_MS), false);
+  ChartFeed.noteConnection(feed, false, 'chart');
+  assert.equal(ChartFeed.isReconnecting(feed, 4000 + 1000), true);
+  assert.equal(ChartFeed.feedStatus(feed, 4000 + 1000).text, 'feed reconnecting');
 });
