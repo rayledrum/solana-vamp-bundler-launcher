@@ -50,6 +50,19 @@ function requireSolTradeAmount(value) {
   return requirePositive(value, 'SOL amount', config.MAX_SOL_PER_TRADE);
 }
 
+function launchCeilings(simulation) {
+  if (simulation === true) {
+    return {
+      perTrade: config.SIM_MAX_SOL_PER_TRADE,
+      perSession: config.SIM_MAX_SOL_PER_SESSION
+    };
+  }
+  return {
+    perTrade: config.MAX_SOL_PER_TRADE,
+    perSession: config.MAX_SOL_PER_SESSION
+  };
+}
+
 function requireJitoTip(value, { optional = false } = {}) {
   if ((value === undefined || value === null || value === '') && optional) {
     return config.DEFAULT_JITO_TIP;
@@ -95,21 +108,31 @@ function optionalNonNegative(value, name, max) {
   return parsed;
 }
 
-function requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, mode, priorityFeeSol }) {
-  const dev = requireSolTradeAmount(devSolBuy);
+function requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, mode, priorityFeeSol, simulation = false }) {
+  const sim = simulation === true;
+  const ceilings = launchCeilings(sim);
+  const dev = requirePositive(devSolBuy, 'SOL amount', ceilings.perTrade);
   if (!Array.isArray(subWalletBuys)) throw new ValidationError('subWalletBuys must be an array');
   if (subWalletBuys.length > 24) throw new ValidationError('At most 24 sub-wallet buys are allowed');
-  const subs = subWalletBuys.map((amount, index) => optionalNonNegative(amount, `Sub-wallet buy #${index + 1}`, config.MAX_SOL_PER_TRADE));
+  const subs = subWalletBuys.map((amount, index) => optionalNonNegative(amount, `Sub-wallet buy #${index + 1}`, ceilings.perTrade));
   const standard = mode === 'standard';
   const tip = standard ? 0 : requireJitoTip(jitoTipSol, { optional: jitoTipSol === undefined });
   const priority = standard
     ? requirePriorityFee(priorityFeeSol === undefined ? config.PRIORITY_FEE_SOL : priorityFeeSol)
     : config.PRIORITY_FEE_SOL;
   const traded = dev + subs.reduce((sum, amount) => sum + amount, 0);
-  if (traded > config.MAX_SOL_PER_SESSION) {
-    throw new ValidationError(`Launch spend ${traded} SOL exceeds the session cap of ${config.MAX_SOL_PER_SESSION} SOL`);
+  if (traded > ceilings.perSession) {
+    throw new ValidationError(`Launch spend ${traded} SOL exceeds the session cap of ${ceilings.perSession} SOL`);
   }
-  return { devSolBuy: dev, subWalletBuys: subs, jitoTipSol: tip, priorityFeeSol: priority, tradedSol: traded, mode: standard ? 'standard' : 'bundle' };
+  return {
+    devSolBuy: dev,
+    subWalletBuys: subs,
+    jitoTipSol: tip,
+    priorityFeeSol: priority,
+    tradedSol: traded,
+    mode: standard ? 'standard' : 'bundle',
+    simulation: sim
+  };
 }
 
 function requireSlippage(value) {
@@ -152,6 +175,7 @@ module.exports = {
   parseStrictBoolean,
   requirePositive,
   requireSolTradeAmount,
+  launchCeilings,
   requireJitoTip,
   requireSellPct,
   requireBumperInterval,

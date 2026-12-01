@@ -346,6 +346,8 @@ app.get('/api/status', async (req, res) => {
       limits: {
         maxSolPerTrade: config.MAX_SOL_PER_TRADE,
         maxSolPerSession: config.MAX_SOL_PER_SESSION,
+        simMaxSolPerTrade: config.SIM_MAX_SOL_PER_TRADE,
+        simMaxSolPerSession: config.SIM_MAX_SOL_PER_SESSION,
         maxJitoTipSol: config.MAX_JITO_TIP_SOL,
         slippagePct: config.SLIPPAGE_PCT,
         priorityFeeSol: config.PRIORITY_FEE_SOL,
@@ -537,7 +539,8 @@ app.post('/api/launch/preflight', async (req, res) => {
       subWalletBuys: (req.body && req.body.subWalletBuys) || [],
       jitoTipSol: req.body && req.body.jitoTipSol,
       priorityFeeSol: req.body && req.body.priorityFeeSol,
-      mode
+      mode,
+      simulation: walletManager.simulationMode
     });
     const check = await bundler.preflightCheck(amounts);
     res.json({ success: true, ...check });
@@ -566,7 +569,8 @@ app.post('/api/launch/execute', withMutationLock(async (req, res) => {
     subWalletBuys: body.subWalletBuys || [],
     jitoTipSol: body.jitoTipSol,
     priorityFeeSol: body.priorityFeeSol,
-    mode
+    mode,
+    simulation: walletManager.simulationMode
   });
   const delayRaw = body.subWalletDelaySec === undefined || body.subWalletDelaySec === '' ? 0 : Number(body.subWalletDelaySec);
   if (!Number.isFinite(delayRaw) || delayRaw < 0 || delayRaw > 10) {

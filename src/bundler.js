@@ -41,44 +41,59 @@ class BundlerService {
     return new PublicKey(choice);
   }
 
-  async preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol, priorityFeeSol = 0 }) {
-    const devInfo = await walletManager.getMasterInfo();
-    const subWallets = await walletManager.getSubWalletsInfo();
+  async preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol, priorityFeeSol = 0 } = {}) {
+    const devInfo = (await walletManager.getMasterInfo()) || {};
+    const loaded = await walletManager.getSubWalletsInfo();
+    const buys = Array.isArray(subWalletBuys) ? subWalletBuys : [];
+    const subWallets = Array.isArray(loaded) ? loaded : [];
 
     const issues = [];
-    const neededDevSol = devSolBuy + jitoTipSol + priorityFeeSol + 0.04;
-    if (devInfo.balance == null || !Number.isFinite(Number(devInfo.balance))) {
+    const devBuy = Number(devSolBuy);
+    const tip = Number.isFinite(Number(jitoTipSol)) ? Number(jitoTipSol) : 0;
+    const priority = Number.isFinite(Number(priorityFeeSol)) ? Number(priorityFeeSol) : 0;
+    const neededDevSol = (Number.isFinite(devBuy) ? devBuy : 0) + tip + priority + 0.04;
+    const devBalance = Number(devInfo.balance);
+    if (!Number.isFinite(devBalance)) {
       issues.push(`Master balance unavailable${devInfo.liveError ? `: ${devInfo.liveError}` : ''}`);
-    } else if (devInfo.balance < neededDevSol) {
-      const extra = jitoTipSol > 0 ? ' + Jito Tip' : (priorityFeeSol > 0 ? ' + priority fee' : '');
-      issues.push(`Master Dev wallet has ${devInfo.balance.toFixed(3)} SOL, needs ${neededDevSol.toFixed(3)} SOL (Buy + Rent${extra})`);
+    } else if (devBalance < neededDevSol) {
+      const extra = tip > 0 ? ' + Jito Tip' : (priority > 0 ? ' + priority fee' : '');
+      issues.push(`Master Dev wallet has ${devBalance.toFixed(3)} SOL, needs ${neededDevSol.toFixed(3)} SOL (Buy + Rent${extra})`);
     }
 
     let totalSubSol = 0;
-    subWalletBuys.forEach((amount, i) => {
-      totalSubSol += amount;
+    buys.forEach((amount, i) => {
+      const buy = Number(amount);
+      const spend = Number.isFinite(buy) ? buy : 0;
+      totalSubSol += spend;
       const wallet = subWallets[i];
-      if (amount > 0 && !wallet) {
-        issues.push(`Sub-wallet #${i + 1} does not exist for a ${amount} SOL buy`);
+      if (spend > 0 && !wallet) {
+        issues.push(`Sub-wallet #${i + 1} does not exist for a ${spend} SOL buy`);
+        return;
       }
-      if (wallet && (wallet.solBalance == null || !Number.isFinite(Number(wallet.solBalance)))) {
+      if (!wallet) return;
+      const balance = Number(wallet.solBalance);
+      if (!Number.isFinite(balance)) {
         issues.push(`Sub-wallet #${i + 1} balance unavailable${wallet.liveError ? `: ${wallet.liveError}` : ''}`);
-      } else if (wallet && wallet.solBalance < amount + (amount > 0 ? 0.005 : 0)) {
-        issues.push(`Sub-wallet #${i + 1} (${wallet.address.slice(0, 6)}...) has ${wallet.solBalance.toFixed(3)} SOL, needs ${(amount + 0.005).toFixed(3)} SOL`);
+        return;
+      }
+      const needed = spend + (spend > 0 ? 0.005 : 0);
+      if (balance < needed) {
+        const label = wallet.address ? String(wallet.address).slice(0, 6) : 'unknown';
+        issues.push(`Sub-wallet #${i + 1} (${label}...) has ${balance.toFixed(3)} SOL, needs ${needed.toFixed(3)} SOL`);
       }
     });
 
-    const totalBundleSol = devSolBuy + totalSubSol;
+    const totalBundleSol = (Number.isFinite(devBuy) ? devBuy : 0) + totalSubSol;
     const estimatedTokens = pumpfun.calculateBuyOutput(totalBundleSol, 0);
     const supplyPct = ((estimatedTokens / 1000000000) * 100).toFixed(2);
 
     return {
       passed: issues.length === 0,
       issues,
-      devSolBuy,
+      devSolBuy: Number.isFinite(devBuy) ? devBuy : devSolBuy,
       totalSubSol,
       totalBundleSol,
-      jitoTipSol,
+      jitoTipSol: tip,
       estimatedTokens: Math.floor(estimatedTokens),
       supplyPct: Number(supplyPct),
       simulation: walletManager.simulationMode
@@ -274,11 +289,13 @@ class BundlerService {
     priorityFeeSol = config.PRIORITY_FEE_SOL,
     subWalletDelaySec = 0
   }) {
+    const isSim = walletManager.simulationMode;
     const amounts = requireLaunchAmounts({
       devSolBuy,
       subWalletBuys,
       mode: 'standard',
-      priorityFeeSol
+      priorityFeeSol,
+      simulation: isSim
     });
     devSolBuy = amounts.devSolBuy;
     subWalletBuys = amounts.subWalletBuys;
@@ -294,7 +311,6 @@ class BundlerService {
       error.issues = check.issues;
       throw error;
     }
-    const isSim = walletManager.simulationMode;
     if (!isSim) assertLiveTrading();
     if (!isSim) this.launchLock.begin();
     try {
@@ -413,7 +429,8 @@ class BundlerService {
     jitoTipSol = config.DEFAULT_JITO_TIP,
     subWalletDelaySec = 0
   }) {
-    const amounts = requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol });
+    const isSim = walletManager.simulationMode;
+    const amounts = requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, simulation: isSim });
     devSolBuy = amounts.devSolBuy;
     subWalletBuys = amounts.subWalletBuys;
     jitoTipSol = amounts.jitoTipSol;
@@ -425,7 +442,6 @@ class BundlerService {
       throw error;
     }
 
-    const isSim = walletManager.simulationMode;
     if (!isSim) assertLiveTrading();
     if (!isSim) this.launchLock.begin();
     try {
