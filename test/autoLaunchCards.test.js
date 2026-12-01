@@ -1,6 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { publicLaunchRow } = require('../src/socialsPreview');
 const { createAutoLauncher } = require('../src/autoLauncher');
@@ -70,6 +71,7 @@ describe('auto-launch coin cards', () => {
     const bot = createAutoLauncher({
       isSimulation: () => true,
       now: () => Date.parse('2026-06-01T12:00:00.000Z'),
+      metaBriefFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'card-brief-')), 'meta-brief.json'),
       loadMeta: async () => ({ windows: { '1h': [{ theme: 'cat', momentum: 6, count: 2 }] } }),
       launchSim: async (spec) => ({
         success: true,
