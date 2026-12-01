@@ -6,7 +6,7 @@ const path = require('path');
 
 process.env.WALLETS_FILE = path.join(os.tmpdir(), `pump-api-wallets-${process.pid}.json`);
 
-const { fetchPumpJson, pumpApiBase, BROWSER_HEADERS } = require('../src/pumpApi');
+const { fetchPumpJson, fetchPumpCoin, fetchPumpPaths, pumpApiBase, BROWSER_HEADERS } = require('../src/pumpApi');
 const { coinsPollUrl, pollNewCoins } = require('../src/research/collector');
 const { createStore } = require('../src/research/store');
 const { runCollect, runCollectLoop, WATCH_BACKOFF_CAP_MS } = require('../src/research/collect');
@@ -183,6 +183,78 @@ test('one mint failing does not abort the rest of the pass', async () => {
   assert.equal(state.MintBad.tape, undefined);
   assert.ok(store.readJsonl('snipers.jsonl').some(row => row.mint === 'MintOk'));
   assert.equal(store.readJsonl('snipers.jsonl').some(row => row.mint === 'MintBad'), false);
+});
+
+test('404 fallbacks stay quiet and a later hit still returns the coin', async () => {
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  const calls = [];
+  try {
+    const coin = await fetchPumpCoin('MissingMint', {
+      fetch: async (url) => {
+        calls.push(url);
+        if (String(url).includes('/coins/v2/')) return { ok: true, status: 200, json: async () => ({ mint: 'MissingMint', name: 'Found' }) };
+        return { ok: false, status: 404 };
+      }
+    });
+    assert.equal(coin.name, 'Found');
+    assert.equal(calls.length, 4);
+    assert.equal(warnings.length, 0);
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('every candidate 404 throws without a warning', async () => {
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  try {
+    await assert.rejects(
+      () => fetchPumpPaths(['/coins/abc', '/coins-v2/abc', '/coins/v2/abc'], {
+        fetch: async () => ({ ok: false, status: 404 })
+      }),
+      /HTTP 404 from frontend-api-v3\.pump\.fun/
+    );
+    assert.equal(warnings.length, 0);
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('a 500 and a network error are still warned, including when a later path succeeds', async () => {
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => { warnings.push(args.join(' ')); };
+  try {
+    const body = await fetchPumpPaths(['/missing/abc', '/coins/abc', '/coins-v2/abc'], {
+      fetch: async (url) => {
+        const value = String(url);
+        if (value.includes('/coins-v2/')) return { ok: true, status: 200, json: async () => ({ mint: 'abc' }) };
+        if (value.includes('/missing/')) return { ok: false, status: 404 };
+        if (value.includes('frontend-api-v3')) throw new Error('socket hang up');
+        return { ok: false, status: 500 };
+      }
+    });
+    assert.equal(body.mint, 'abc');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /socket hang up/);
+    assert.match(warnings[0], /HTTP 500/);
+    assert.equal(warnings.some(line => /HTTP 404/.test(line)), false);
+
+    warnings.length = 0;
+    await assert.rejects(
+      () => fetchPumpPaths(['/coins/abc', '/coins/abc'], {
+        fetch: async () => ({ ok: false, status: 500 })
+      }),
+      /HTTP 500/
+    );
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /HTTP 500/);
+  } finally {
+    console.warn = original;
+  }
 });
 
 });

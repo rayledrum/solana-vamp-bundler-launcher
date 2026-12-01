@@ -94,21 +94,37 @@ async function fetchPumpJson(input, options = {}) {
   throw error;
 }
 
+function isRoutineNotFound(err) {
+  return Number(err && err.status) === 404;
+}
+
+function warnPumpFailure(path, err, logged) {
+  if (isRoutineNotFound(err)) return;
+  const host = err.host || hostOf(pumpUrl(path));
+  const endpoint = String(path).split('?')[0];
+  const line = `[pump] ${host} ${endpoint}: ${err.message}`;
+  if (logged.has(line)) return;
+  logged.add(line);
+  console.warn(line);
+}
+
 async function fetchPumpPaths(paths, options) {
   const failures = [];
+  const logged = new Set();
   for (const path of paths) {
     try {
-      return await fetchPumpJson(path, options);
+      const body = await fetchPumpJson(path, options);
+      failures.forEach(item => warnPumpFailure(item.path, item.err, logged));
+      return body;
     } catch (err) {
-      const host = err.host || hostOf(pumpUrl(path));
-      const endpoint = String(path).split('?')[0];
-      console.warn(`[pump] ${host} ${endpoint}: ${err.message}`);
-      failures.push(err);
+      failures.push({ path, err });
     }
   }
-  const error = new Error(failures.map(err => err.message).join('; ') || 'Pump request failed');
-  error.host = failures.length ? failures[failures.length - 1].host : null;
-  error.status = failures.length ? failures[failures.length - 1].status : null;
+  failures.forEach(item => warnPumpFailure(item.path, item.err, logged));
+  const errors = failures.map(item => item.err);
+  const error = new Error(errors.map(err => err.message).join('; ') || 'Pump request failed');
+  error.host = errors.length ? errors[errors.length - 1].host : null;
+  error.status = errors.length ? errors[errors.length - 1].status : null;
   throw error;
 }
 
@@ -137,6 +153,7 @@ module.exports = {
   pumpUrl,
   isPumpFrontendUrl,
   fetchPumpJson,
+  fetchPumpPaths,
   fetchPumpCoin,
   fetchCreatedCoins,
   hostOf
