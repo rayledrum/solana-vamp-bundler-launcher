@@ -3,6 +3,7 @@ const path = require('path');
 const config = require('./config');
 const { ValidationError } = require('./validation');
 const { freshState } = require('./research/exitLadder');
+const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow } = require('./socialsPreview');
 
 // Exact status surfaced when the desk is in live mode.
 const LIVE_STATUS = 'Live mode: alerts only, auto-launch disabled';
@@ -497,7 +498,7 @@ function createAutoLauncher(deps = {}) {
       cooldownRemainingSec: Math.ceil(remain / 1000),
       lastDecision: state.lastDecision,
       decisions: state.decisions.slice(-12),
-      launches: state.launches.slice(-8).reverse(),
+      launches: state.launches.slice(-8).reverse().map(publicLaunchRow),
       alerts: state.alerts.slice(-8).reverse(),
       exitLadder: typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null
     };
@@ -527,8 +528,8 @@ function createAutoLauncher(deps = {}) {
       state.alerts.push(row);
       if (state.alerts.length > 20) state.alerts.splice(0, state.alerts.length - 20);
     }
-    if (row.launched && row.mint) {
-      state.launches.push({
+    if (row.launched && row.mint && isSimulation()) {
+      const launchRow = {
         at: row.at,
         mint: row.mint,
         source: row.source,
@@ -536,10 +537,17 @@ function createAutoLauncher(deps = {}) {
         theme: row.theme,
         symbol: row.symbol,
         name: row.name,
+        description: decision.description || '',
+        image: decision.image || null,
         exitLadderArmed: row.exitLadderArmed,
         simulation: true,
         launchMode: state.config.launchMode
-      });
+      };
+      const preview = storablePreview(buildSocialsPreview(launchRow));
+      launchRow.image = preview.image;
+      launchRow.description = preview.description;
+      launchRow.socialsPreview = preview;
+      state.launches.push(launchRow);
       if (state.launches.length > 50) state.launches.splice(0, state.launches.length - 50);
     }
     persist();
@@ -767,6 +775,8 @@ function createAutoLauncher(deps = {}) {
       symbol: out.symbol || selected.spec.symbol,
       name: out.name || selected.spec.name,
       mint: out.mint,
+      description: selected.spec.description || '',
+      image: selected.spec.image || null,
       exitLadderArmed: out.exitLadderArmed === true,
       skips: selected.skips
     });
@@ -829,6 +839,14 @@ function createAutoLauncher(deps = {}) {
     return snapshot();
   }
 
+  function socialsPreview(mint) {
+    const key = String(mint || '').trim();
+    if (!key) return null;
+    const row = state.launches.find(item => item && item.mint === key && item.simulation !== false);
+    if (!row) return null;
+    return presentSocials(row);
+  }
+
   load();
 
   return {
@@ -836,7 +854,8 @@ function createAutoLauncher(deps = {}) {
     updateConfig,
     start,
     stop,
-    runOnce
+    runOnce,
+    socialsPreview
   };
 }
 

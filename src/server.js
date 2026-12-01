@@ -29,6 +29,7 @@ const {
   executeSimLaunch,
   assessTrackedMint
 } = require('./autoLauncher');
+const { sendSocialsJson, sendSocialsPage } = require('./socialsPreview');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -66,6 +67,7 @@ app.use((req, res, next) => {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' https: data: blob:",
+    "frame-src 'self' blob:",
     "connect-src 'self' https://cdn.jsdelivr.net https://cdn.tailwindcss.com",
     "object-src 'none'",
     "base-uri 'self'",
@@ -1075,6 +1077,14 @@ app.post('/api/auto-launch/run-once', async (req, res) => {
   } catch (err) {
     sendError(res, err);
   }
+});
+
+app.get('/api/auto-launch/socials/:mint/page', (req, res) => {
+  sendSocialsPage(res, autoLauncher, req.params.mint);
+});
+
+app.get('/api/auto-launch/socials/:mint', (req, res) => {
+  sendSocialsJson(res, autoLauncher, req.params.mint);
 });
 
 const PORT = config.PORT;

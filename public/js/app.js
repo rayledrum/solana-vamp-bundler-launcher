@@ -2624,7 +2624,17 @@ function paintAutoLaunch(data) {
       : 'font-size:9px;font-weight:800;color:#94a3b8;border:1px solid #1a2338;border-radius:4px;padding:0 4px;';
     button.appendChild(label);
     button.appendChild(badge);
-    list.appendChild(button);
+    const socials = document.createElement('button');
+    socials.type = 'button';
+    socials.dataset.fn = 'openAutoLaunchSocials';
+    socials.dataset.arg = row.mint;
+    socials.textContent = 'Socials';
+    socials.style.cssText = 'font-size:10px;font-weight:800;padding:4px 8px;border-radius:6px;cursor:pointer;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.35);color:#00d4ff;';
+    const rowWrap = document.createElement('div');
+    rowWrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    rowWrap.appendChild(button);
+    rowWrap.appendChild(socials);
+    list.appendChild(rowWrap);
   });
 }
 
@@ -2690,6 +2700,90 @@ async function autoLaunchOnce() {
     paintAutoLaunch(data);
     const result = data.result || {};
     showToast(result.reason || result.status || 'Cycle finished', result.launched ? 'success' : 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+let autoLaunchPreviewHtml = '';
+let autoLaunchPreviewUrl = '';
+
+function copyPlainText(text, label) {
+  if (!text) return showToast('Nothing to copy', 'warning');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      showToast(`Copied ${label}`, 'info');
+    }).catch(() => fallbackCopyText(text, label));
+  } else {
+    fallbackCopyText(text, label);
+  }
+}
+
+function copyAutoLaunchText(id) {
+  const el = document.getElementById(id);
+  const label = id === 'autoLaunchXPost' ? 'X draft' : 'Telegram draft';
+  copyPlainText(el ? el.value : '', label);
+}
+
+function copyAutoLaunchHtml() {
+  copyPlainText(autoLaunchPreviewHtml, 'landing HTML');
+}
+
+function openAutoLaunchPreview() {
+  if (!autoLaunchPreviewHtml) return;
+  const url = URL.createObjectURL(new Blob([autoLaunchPreviewHtml], { type: 'text/html' }));
+  window.open(url, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function showAutoLaunchFrame(html) {
+  autoLaunchPreviewHtml = html || '';
+  const frame = document.getElementById('autoLaunchPreviewFrame');
+  if (!frame) return;
+  if (autoLaunchPreviewUrl) URL.revokeObjectURL(autoLaunchPreviewUrl);
+  autoLaunchPreviewUrl = autoLaunchPreviewHtml
+    ? URL.createObjectURL(new Blob([autoLaunchPreviewHtml], { type: 'text/html' }))
+    : '';
+  frame.src = autoLaunchPreviewUrl || 'about:blank';
+}
+
+function closeAutoLaunchSocials() {
+  const modal = document.getElementById('autoLaunchSocialsModal');
+  if (modal) modal.style.display = 'none';
+  showAutoLaunchFrame('');
+}
+
+function telegramDraftText(telegram) {
+  if (!telegram) return '';
+  return [
+    `Name: ${telegram.name || ''}`,
+    `Handle: ${telegram.handle || ''}`,
+    '',
+    'Description:',
+    telegram.description || '',
+    '',
+    'Pinned welcome:',
+    telegram.welcome || ''
+  ].join('\n');
+}
+
+async function openAutoLaunchSocials(mint) {
+  if (!mint) return;
+  try {
+    const res = await apiFetch(`/api/auto-launch/socials/${encodeURIComponent(mint)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Socials preview was not found');
+    const preview = data.socialsPreview || {};
+    const html = preview.landing && preview.landing.html || '';
+    showAutoLaunchFrame(html);
+    const x = document.getElementById('autoLaunchXPost');
+    if (x) x.value = preview.x && preview.x.text || '';
+    const tg = document.getElementById('autoLaunchTelegram');
+    if (tg) tg.value = telegramDraftText(preview.telegram);
+    const title = document.getElementById('autoLaunchSocialsTitle');
+    if (title) title.textContent = `${preview.name || 'Coin'} · $${preview.symbol || ''} · ${String(mint).slice(0, 8)} · not posted`;
+    const modal = document.getElementById('autoLaunchSocialsModal');
+    if (modal) modal.style.display = 'flex';
   } catch (err) {
     showToast(err.message, 'error');
   }
