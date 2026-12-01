@@ -280,21 +280,35 @@ function presentSocials(row) {
   };
 }
 
+function imageValue(image) {
+  if (!image) return null;
+  if (typeof image === 'string') return safePreviewImage(image);
+  if (typeof image === 'object') return safePreviewImage(image.dataUri || image.url || '');
+  return null;
+}
+
 function publicLaunchRow(row) {
-  const preview = row && row.socialsPreview && row.socialsPreview.x
-    ? row.socialsPreview
-    : buildSocialsPreview(row || {});
+  const sourceRow = row || {};
+  const preview = sourceRow.socialsPreview && sourceRow.socialsPreview.x
+    ? sourceRow.socialsPreview
+    : buildSocialsPreview(sourceRow);
+  const image = imageValue(sourceRow.image) || imageValue(preview && preview.image);
+  const description = String(sourceRow.description || (preview && preview.description) || '').slice(0, 180);
   return {
-    at: row.at,
-    mint: row.mint,
-    source: row.source || null,
-    sourceMint: row.sourceMint || null,
-    theme: row.theme || null,
-    symbol: row.symbol || null,
-    name: row.name || null,
-    exitLadderArmed: row.exitLadderArmed === true,
-    simulation: row.simulation !== false,
-    launchMode: row.launchMode || null,
+    at: sourceRow.at,
+    mint: sourceRow.mint,
+    source: sourceRow.source || null,
+    sourceMint: sourceRow.sourceMint || null,
+    theme: sourceRow.theme || null,
+    symbol: sourceRow.symbol || (preview && preview.symbol) || null,
+    name: sourceRow.name || (preview && preview.name) || null,
+    description,
+    image,
+    imageDataUrl: image && image.startsWith('data:image/') ? image : null,
+    imageUrl: image && image.startsWith('https://') ? image : null,
+    exitLadderArmed: sourceRow.exitLadderArmed === true,
+    simulation: sourceRow.simulation !== false,
+    launchMode: sourceRow.launchMode || null,
     socialsPreview: summarizeSocials(preview)
   };
 }

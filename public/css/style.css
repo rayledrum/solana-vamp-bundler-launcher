@@ -173,6 +173,100 @@ body {
   line-height: 1.1;
 }
 
+.auto-launch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.auto-launch-card {
+  display: grid;
+  grid-template-columns: 52px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 8px;
+  border-radius: 8px;
+  background: #090d17;
+  border: 1px solid #1a2338;
+  cursor: pointer;
+  text-align: left;
+}
+
+.auto-launch-thumb,
+.auto-launch-monogram {
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: #111827;
+  border: 1px solid #1a2338;
+}
+
+.auto-launch-monogram {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #00d4ff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.auto-launch-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #cfd8dc;
+}
+
+.auto-launch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  color: #78909c;
+}
+
+.auto-launch-ca {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.auto-launch-ca code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #00d4ff;
+  word-break: break-all;
+}
+
+.auto-launch-copy,
+.auto-launch-socials {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  background: #111827;
+  border: 1px solid #1a2338;
+  color: #cfd8dc;
+}
+
+.auto-launch-socials {
+  background: rgba(0, 212, 255, 0.08);
+  border-color: rgba(0, 212, 255, 0.35);
+  color: #00d4ff;
+}
+
+.auto-launch-lore {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
 /* ---- Bento Cards ---- */
 .bento-card {
   background: var(--bg-card);

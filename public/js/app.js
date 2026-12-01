@@ -2615,34 +2615,117 @@ function paintAutoLaunch(data) {
     return;
   }
   const ladderOn = data.exitLadder && data.exitLadder.enabled === true;
-  rows.forEach(row => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.fn = 'trackAutoMint';
-    button.dataset.arg = row.mint;
-    button.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:10.5px;padding:4px 8px;border-radius:6px;cursor:pointer;background:#090d17;border:1px solid #1a2338;color:#cfd8dc;';
-    const label = document.createElement('span');
-    label.textContent = `${row.symbol || row.name || 'coin'} · ${(row.source || '').toUpperCase()} · ${String(row.mint || '').slice(0, 4)}`;
-    const badge = document.createElement('span');
-    const armed = row.exitLadderArmed === true && ladderOn;
-    badge.textContent = armed ? 'exit ladder armed' : 'exit ladder off';
-    badge.style.cssText = armed
-      ? 'font-size:9px;font-weight:800;color:#00c48c;border:1px solid rgba(0,196,140,0.4);border-radius:4px;padding:0 4px;'
-      : 'font-size:9px;font-weight:800;color:#94a3b8;border:1px solid #1a2338;border-radius:4px;padding:0 4px;';
-    button.appendChild(label);
-    button.appendChild(badge);
-    const socials = document.createElement('button');
-    socials.type = 'button';
-    socials.dataset.fn = 'openAutoLaunchSocials';
-    socials.dataset.arg = row.mint;
-    socials.textContent = 'Socials';
-    socials.style.cssText = 'font-size:10px;font-weight:800;padding:4px 8px;border-radius:6px;cursor:pointer;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.35);color:#00d4ff;';
-    const rowWrap = document.createElement('div');
-    rowWrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
-    rowWrap.appendChild(button);
-    rowWrap.appendChild(socials);
-    list.appendChild(rowWrap);
+  rows.forEach(row => list.appendChild(autoLaunchCard(row, ladderOn)));
+}
+
+function safeLaunchImage(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw.length > 80000) return '';
+  if (/^javascript:/i.test(raw) || /<script|on[a-z]+\s*=/i.test(raw)) return '';
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml)[;,]/i.test(raw)) return raw;
+  if (typeof safeHttpsUrl === 'function') return safeHttpsUrl(raw);
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username ? url.href : '';
+  } catch (err) {
+    return '';
+  }
+}
+
+function autoLaunchCard(row, ladderOn) {
+  const card = document.createElement('div');
+  card.className = 'auto-launch-card';
+  card.addEventListener('click', () => trackAutoMint(row.mint));
+
+  const image = safeLaunchImage(row.imageDataUrl || row.imageUrl || row.image);
+  if (image) {
+    const img = document.createElement('img');
+    img.className = 'auto-launch-thumb';
+    img.alt = '';
+    img.src = image;
+    card.appendChild(img);
+  } else {
+    const mark = document.createElement('div');
+    mark.className = 'auto-launch-monogram';
+    mark.textContent = String(row.symbol || row.name || 'SIM').slice(0, 4);
+    card.appendChild(mark);
+  }
+
+  const body = document.createElement('div');
+  const title = document.createElement('div');
+  title.className = 'auto-launch-name';
+  const name = row.name || 'Coin';
+  const symbol = row.symbol || '';
+  title.textContent = symbol ? `${name} ($${symbol})` : name;
+  body.appendChild(title);
+
+  const meta = document.createElement('div');
+  meta.className = 'auto-launch-meta';
+  const source = document.createElement('span');
+  source.textContent = String(row.source || 'sim').toUpperCase();
+  meta.appendChild(source);
+  if (row.at) {
+    const when = document.createElement('span');
+    const parsed = new Date(row.at);
+    when.textContent = Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
+    if (when.textContent) meta.appendChild(when);
+  }
+  const badge = document.createElement('span');
+  const armed = row.exitLadderArmed === true && ladderOn;
+  badge.textContent = armed ? 'exit ladder armed' : 'exit ladder off';
+  badge.style.color = armed ? '#00c48c' : '#94a3b8';
+  meta.appendChild(badge);
+  body.appendChild(meta);
+
+  const ca = document.createElement('div');
+  ca.className = 'auto-launch-ca';
+  const code = document.createElement('code');
+  code.textContent = row.mint || '';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'auto-launch-copy';
+  copy.textContent = 'Copy CA';
+  copy.addEventListener('click', (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    const text = String(row.mint || '');
+    const markCopied = () => {
+      copy.textContent = 'Copied';
+      setTimeout(() => { copy.textContent = 'Copy CA'; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(markCopied).catch(() => {
+        if (typeof fallbackCopyText === 'function') fallbackCopyText(text, 'CA');
+        markCopied();
+      });
+    } else if (typeof fallbackCopyText === 'function') {
+      fallbackCopyText(text, 'CA');
+      markCopied();
+    }
   });
+  ca.appendChild(code);
+  ca.appendChild(copy);
+  body.appendChild(ca);
+
+  if (row.description) {
+    const lore = document.createElement('p');
+    lore.className = 'auto-launch-lore';
+    lore.textContent = row.description;
+    body.appendChild(lore);
+  }
+  card.appendChild(body);
+
+  const socials = document.createElement('button');
+  socials.type = 'button';
+  socials.className = 'auto-launch-socials';
+  socials.textContent = 'Socials';
+  socials.addEventListener('click', (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    openAutoLaunchSocials(row.mint);
+  });
+  card.appendChild(socials);
+  return card;
 }
 
 function paintCollector(data) {
