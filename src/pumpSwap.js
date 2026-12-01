@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { PublicKey } = require('@solana/web3.js');
 const config = require('./config');
+const { backoffMs } = require('./subscriptionBook');
 
 // On-chain PumpSwap program. Confirmed executable, and named in its IDL.
 const PUMP_AMM_PROGRAM_ID = new PublicKey('pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA');
@@ -130,8 +131,52 @@ class PumpSwapFeed {
     this.running = false;
     this.seen = new Set();
     this.watchdog = null;
+    this.reconnectTimer = null;
     this.lastEventAt = 0;
     this.supply = 1_000_000_000;
+    this.retry = 0;
+    this.epoch = 0;
+    this.watchedWs = null;
+    this.onSocketClose = null;
+  }
+
+  socketOf() {
+    try {
+      const conn = this.connection;
+      return (conn && (conn._rpcWebSocket || conn._rpcWs)) || null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  socketClosed() {
+    const ws = this.socketOf();
+    if (!ws) return false;
+    const sock = ws.socket || ws;
+    return sock.readyState === 2 || sock.readyState === 3;
+  }
+
+  unbindSocket() {
+    const ws = this.watchedWs;
+    const handler = this.onSocketClose;
+    this.watchedWs = null;
+    this.onSocketClose = null;
+    if (ws && handler && typeof ws.off === 'function') {
+      try { ws.off('close', handler); } catch (err) { /* already gone */ }
+    }
+  }
+
+  bindSocket() {
+    const ws = this.socketOf();
+    if (!ws || typeof ws.on !== 'function' || ws === this.watchedWs) return;
+    this.unbindSocket();
+    this.watchedWs = ws;
+    this.onSocketClose = () => {
+      if (this.watchedWs !== ws) return;
+      this.unbindSocket();
+      this.handleClose();
+    };
+    ws.on('close', this.onSocketClose);
   }
 
   async readPrice(mint) {
@@ -168,6 +213,11 @@ class PumpSwapFeed {
   async start(mint) {
     this.stop();
     this.mint = mint;
+    if (typeof this.isLive === 'function' && !this.isLive()) {
+      this.running = false;
+      this.emitStatus(false);
+      return false;
+    }
     this.running = true;
     if (!this.connection || !mint) return false;
     let poolInfo = null;
@@ -190,30 +240,39 @@ class PumpSwapFeed {
       if (Number(supply) > 0) this.supply = Number(supply);
     } catch (err) { /* default supply */ }
     this.subscribe();
+    this.bindSocket();
     await this.snapshot();
     this.armWatchdog();
+    this.retry = 0;
     this.emitStatus(true);
     return this.running;
   }
 
   stop() {
     this.running = false;
+    this.epoch += 1;
     this.clearWatchdog();
-    this.subs.forEach(row => {
-      try {
-        if (row.kind === 'logs' && this.connection.removeOnLogsListener) this.connection.removeOnLogsListener(row.id);
-        if (row.kind === 'account' && this.connection.removeAccountChangeListener) this.connection.removeAccountChangeListener(row.id);
-      } catch (err) { /* already removed */ }
-    });
-    this.subs = [];
+    this.clearReconnect();
+    this.unbindSocket();
+    this.unsubscribe();
     this.pool = null;
     this.baseRaw = null;
     this.quoteRaw = null;
     this.seen.clear();
   }
 
+  unsubscribe() {
+    this.subs.forEach(row => {
+      try {
+        if (row.kind === 'logs' && this.connection && this.connection.removeOnLogsListener) this.connection.removeOnLogsListener(row.id);
+        if (row.kind === 'account' && this.connection && this.connection.removeAccountChangeListener) this.connection.removeAccountChangeListener(row.id);
+      } catch (err) { /* already removed */ }
+    });
+    this.subs = [];
+  }
+
   subscribe() {
-    if (!this.connection || typeof this.connection.onAccountChange !== 'function') return;
+    if (!this.running || !this.connection || typeof this.connection.onAccountChange !== 'function' || !this.pool) return;
     const watch = (address, side) => {
       const id = this.connection.onAccountChange(new PublicKey(address), (info) => {
         const raw = tokenAmount(info && info.data);
@@ -304,9 +363,45 @@ class PumpSwapFeed {
     this.watchdog = this.schedule(() => {
       this.watchdog = null;
       if (!this.running) return;
-      this.emitStatus(false, 'PumpSwap websocket stalled');
-      this.onFallback();
+      // A quiet pool is not a dead socket. Only a closed socket is a stall.
+      if (!this.socketClosed()) {
+        this.armWatchdog();
+        return;
+      }
+      this.handleClose();
     }, this.stallMs);
+  }
+
+  handleClose() {
+    if (!this.running) return;
+    this.emitStatus(false, 'PumpSwap websocket closed');
+    this.unsubscribe();
+    this.onFallback();
+    const epoch = this.epoch;
+    const mint = this.mint;
+    this.clearReconnect();
+    const delay = backoffMs(this.retry);
+    this.retry += 1;
+    this.reconnectTimer = this.schedule(() => {
+      this.reconnectTimer = null;
+      if (!this.running || this.epoch !== epoch || this.mint !== mint) return;
+      if (typeof this.isLive === 'function' && !this.isLive()) return;
+      this.subscribe();
+      this.bindSocket();
+      Promise.resolve(this.snapshot()).then(() => {
+        if (!this.running || this.mint !== mint) return;
+        this.retry = 0;
+        this.emitStatus(true);
+        this.onRecover();
+      }).catch(() => {});
+    }, delay);
+  }
+
+  clearReconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   clearWatchdog() {

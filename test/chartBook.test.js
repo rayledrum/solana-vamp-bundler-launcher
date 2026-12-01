@@ -58,6 +58,25 @@ test('replacing one mint history does not replace the other mint', () => {
   assert.equal(book.getEpoch() > 1, true);
 });
 
+test('a history replace keeps live samples newer than the fetched candles', () => {
+  const book = createBook();
+  book.activate('MintA');
+  book.appendSample('MintA', { time: 1_000, open: 1, high: 1, low: 1, close: 1, volume: 1 });
+  book.appendSample('MintA', { time: 90_000, open: 4, high: 5, low: 4, close: 5, volume: 2 });
+  book.replaceSeries('MintA', {
+    samples: [
+      { time: 0, open: 1, high: 1, low: 1, close: 1, volume: 1 },
+      { time: 60_000, open: 2, high: 3, low: 2, close: 3, volume: 1 }
+    ],
+    sampleMs: 60000,
+    lastPrice: 3,
+    source: 'pump.fun'
+  });
+  assert.deepEqual(book.peek('MintA').samples.map((sample) => sample.close), [1, 3, 5]);
+  assert.equal(book.peek('MintA').lastPrice, 5);
+  assert.equal(book.peek('MintA').source, 'pump.fun');
+});
+
 test('reactivating the same mint does not bump the epoch or clear samples', () => {
   const book = createBook();
   book.activate('MintA');

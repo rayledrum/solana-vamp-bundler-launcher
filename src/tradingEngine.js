@@ -79,7 +79,16 @@ class TradingEngine {
     return false;
   }
 
+  isLocalSimMint(mint) {
+    return safetyChecks.isSimLaunch(mint || this.activeToken);
+  }
+
+  onChainChartLive() {
+    return this.chartFeedConnected === true;
+  }
+
   notePumpPortalStatus(message, connected) {
+    this.pumpPortalConnected = Boolean(connected);
     if (this.pumpPortalNotice === message) return;
     this.pumpPortalNotice = message;
     console.warn(`[TradingEngine] PumpPortal: ${message}`);
@@ -115,6 +124,8 @@ class TradingEngine {
       mint,
       simulated: false,
       source: trade.source || 'helius',
+      onChain: trade.onChain === true || trade.source === 'Helius bonding curve' || trade.source === 'Helius PumpSwap pool',
+      chartPrice: trade.chartPrice !== false,
       own: Boolean(own),
       label: own ? (trade.label || this.fillLabel(txType, solAmount, address)) : '',
       timestamp: trade.timestamp || Date.now()
@@ -123,6 +134,9 @@ class TradingEngine {
 
   ingestExternalTrade(trade) {
     if (!trade || trade.simulated) return;
+    if (trade.source === 'PumpPortal' && this.onChainChartLive()) {
+      trade = { ...trade, chartPrice: false, onChain: false };
+    }
     const signature = trade.signature || '';
     const own = Boolean(trade.own) || (signature && this.ownTrades && this.ownTrades.has(signature));
     if (signature && own) {
@@ -136,6 +150,7 @@ class TradingEngine {
     }
     const payload = this.tradePayload(trade, own);
     this.broadcast('PUBLIC_TRADE', payload);
+    if (payload.chartPrice === false) return;
     const price = Number(trade.priceSol) > 0 ? Number(trade.priceSol) : priceFromTrade(trade);
     if (price) this.noteMarketPrice(payload.mint, price, { simulated: false });
   }
@@ -187,11 +202,15 @@ class TradingEngine {
       marketCapSol: tick.marketCapSol || 0,
       solUsd: tick.solUsd || null,
       priceOnly: true,
+      onChain: true,
+      chartPrice: true,
       simulated: false,
       source: tick.source || 'Helius bonding curve',
       txType: 'buy',
       solAmount: 0,
       tokenAmount: 0,
+      virtualSolReserves: tick.virtualSolReserves || null,
+      virtualTokenReserves: tick.virtualTokenReserves || null,
       timestamp: Date.now()
     });
     this.noteMarketPrice(tick.mint, tick.priceSol, { simulated: false });
@@ -411,7 +430,7 @@ class TradingEngine {
     this.stopPumpFeed();
     this.pumpMint = mint || null;
     this.pumpRetry = 0;
-    if (!mint || safetyChecks.isSimLaunch(mint)) return;
+    if (!mint || this.isLocalSimMint(mint)) return;
     this.openPumpSocket(mint);
   }
 
@@ -713,8 +732,31 @@ class TradingEngine {
     };
   }
 
+  latestChartTick() {
+    const curve = this.curve;
+    const mint = this.activeToken;
+    if (!curve || !mint || curve.mint !== mint || this.isLocalSimMint(mint)) return null;
+    if (!(Number(curve.priceSol) > 0)) return null;
+    return {
+      mint,
+      priceSol: curve.priceSol,
+      marketCapSol: curve.marketCapSol || 0,
+      priceOnly: true,
+      onChain: true,
+      chartPrice: true,
+      simulated: false,
+      source: curve.source || 'Helius bonding curve',
+      txType: 'buy',
+      solAmount: 0,
+      tokenAmount: 0,
+      virtualSolReserves: curve.virtualSolReserves || null,
+      virtualTokenReserves: curve.virtualTokenReserves || null,
+      timestamp: Date.now()
+    };
+  }
+
   requestChainSnapshot(mint, now = Date.now()) {
-    if (!mint || safetyChecks.isSimLaunch(mint) || !walletManager.simulationMode || typeof this.onChainSnapshot !== 'function') return null;
+    if (!mint || this.isLocalSimMint(mint) || !walletManager.simulationMode || typeof this.onChainSnapshot !== 'function') return null;
     const ttl = walletManager.simulationMode ? 30000 : (this.snapshotTtlMs || 5000);
     const fresh = this.snapshotMint === mint && this.snapshotPromise && (now - (this.snapshotAt || 0)) < ttl;
     if (fresh) return this.snapshotPromise;

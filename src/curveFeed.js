@@ -156,6 +156,41 @@ class CurveFeed {
     this.migratedTimer = null;
     this.seen = new Set();
     this.source = 'Helius bonding curve';
+    this.epoch = 0;
+    this.watchedWs = null;
+    this.onSocketClose = null;
+  }
+
+  socketOf() {
+    try {
+      const conn = this.connection;
+      return (conn && (conn._rpcWebSocket || conn._rpcWs)) || null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  unbindSocket() {
+    const ws = this.watchedWs;
+    const handler = this.onSocketClose;
+    this.watchedWs = null;
+    this.onSocketClose = null;
+    if (ws && handler && typeof ws.off === 'function') {
+      try { ws.off('close', handler); } catch (err) { /* already gone */ }
+    }
+  }
+
+  bindSocket() {
+    const ws = this.socketOf();
+    if (!ws || typeof ws.on !== 'function' || ws === this.watchedWs) return;
+    this.unbindSocket();
+    this.watchedWs = ws;
+    this.onSocketClose = () => {
+      if (this.watchedWs !== ws) return;
+      this.unbindSocket();
+      this.handleClose();
+    };
+    ws.on('close', this.onSocketClose);
   }
 
   start() {
@@ -169,7 +204,9 @@ class CurveFeed {
 
   stop() {
     this.stopped = true;
+    this.epoch += 1;
     this.clearTimer();
+    this.unbindSocket();
     this.stopMigratedPoll();
     this.stopPumpSwap();
     this.dropSubs();
@@ -179,6 +216,7 @@ class CurveFeed {
   setMint(mint) {
     const next = mint || null;
     if (next === this.mint && (this.accountSub != null || !next)) return;
+    this.epoch += 1;
     this.dropSubs();
     this.stopMigratedPoll();
     this.stopPumpSwap();
@@ -188,6 +226,7 @@ class CurveFeed {
   }
 
   open() {
+    this.epoch += 1;
     this.dropSubs();
     if (this.stopped || !this.isLive() || !this.mint || !this.connection) {
       this.emit(false);
@@ -218,6 +257,8 @@ class CurveFeed {
       'processed'
     );
     this.source = 'Helius bonding curve';
+    this.retry = 0;
+    this.bindSocket();
     this.emit(true);
     if (typeof this.connection.getAccountInfo === 'function') {
       this.connection.getAccountInfo(pda, 'confirmed').then((info) => {
@@ -308,6 +349,7 @@ class CurveFeed {
   onAccount(info) {
     const decoded = decodeBondingCurve(info && info.data);
     if (!decoded || !this.mint) return;
+    this.retry = 0;
     if (decoded.complete) {
       if (this.pumpSwap && this.pumpSwap.running && this.pumpSwap.mint === this.mint) return;
       this.onPrice(this.curveTick(decoded, 'Helius bonding curve'));
@@ -422,8 +464,11 @@ class CurveFeed {
     this.clearTimer();
     const delay = backoffMs(this.retry);
     this.retry += 1;
+    const epoch = this.epoch;
+    const mint = this.mint;
     this.timer = this.schedule(() => {
       this.timer = null;
+      if (this.stopped || this.epoch !== epoch || this.mint !== mint || !this.isLive()) return;
       this.dropSubs();
       this.open();
     }, delay);
