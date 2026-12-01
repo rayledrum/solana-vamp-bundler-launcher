@@ -1115,7 +1115,7 @@ app.post('/api/auto-launch/stop', (req, res) => {
 app.post('/api/auto-launch/run-once', async (req, res) => {
   try {
     if (req.body && Object.keys(req.body).length) autoLauncher.updateConfig(req.body);
-    const result = await autoLauncher.runOnce({ manual: true });
+    const result = await autoLauncher.runOnce({ manual: true, bypassCooldown: true });
     res.json({ success: true, ...autoLauncher.snapshot(), result });
   } catch (err) {
     sendError(res, err);

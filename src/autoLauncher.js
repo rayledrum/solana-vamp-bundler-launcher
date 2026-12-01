@@ -107,9 +107,10 @@ function utcDay(now) {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-function cadenceBlock(cfg, launches, now) {
+function cadenceBlock(cfg, launches, now, options = {}) {
   const today = (launches || []).filter(row => row && utcDay(row.at) === utcDay(now)).length;
   if (today >= cfg.maxLaunchesPerDay) return `daily max ${cfg.maxLaunchesPerDay} reached`;
+  if (options && options.bypassCooldown === true) return null;
   const last = launches && launches.length ? Number(launches[launches.length - 1].at) : 0;
   if (last) {
     const remain = last + cfg.cooldownMinutes * 60 * 1000 - now;
@@ -784,13 +785,14 @@ function createAutoLauncher(deps = {}) {
     return { spec: null, skips, reason: parts.join('; ') || 'no candidate' };
   }
 
-  async function cycle(manual) {
+  async function cycle(manual, options = {}) {
     const sim = isSimulation();
+    const cadenceOptions = { bypassCooldown: options.bypassCooldown === true };
     if (!manual && !state.running) {
       return commit({ action: 'skip', reason: 'stopped', launched: false, status: sim ? 'Stopped' : LIVE_STATUS });
     }
     if (sim) {
-      const blocked = cadenceBlock(state.config, state.launches, now());
+      const blocked = cadenceBlock(state.config, state.launches, now(), cadenceOptions);
       if (blocked) return commit({ action: 'skip', reason: blocked, launched: false, status: blocked });
     }
     const selected = await selectCandidate(recentSets(now()));
@@ -820,7 +822,7 @@ function createAutoLauncher(deps = {}) {
         skips: selected.skips
       });
     }
-    const blockedAgain = cadenceBlock(state.config, state.launches, now());
+    const blockedAgain = cadenceBlock(state.config, state.launches, now(), cadenceOptions);
     if (blockedAgain) {
       return commit({ action: 'skip', reason: blockedAgain, launched: false, status: blockedAgain, skips: selected.skips });
     }
@@ -903,13 +905,13 @@ function createAutoLauncher(deps = {}) {
     });
   }
 
-  async function runOnce({ manual = false } = {}) {
+  async function runOnce({ manual = false, bypassCooldown = false } = {}) {
     if (state.inFlight) {
       return commit({ action: 'skip', reason: 'cycle already running', launched: false });
     }
     state.inFlight = true;
     try {
-      return await cycle(manual === true);
+      return await cycle(manual === true, { bypassCooldown: bypassCooldown === true });
     } finally {
       state.inFlight = false;
     }
