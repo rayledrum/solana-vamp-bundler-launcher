@@ -642,6 +642,69 @@
 
         </div>
 
+        <div id="autoLaunchPanel" class="bento-card" style="padding:12px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#78909c;">Auto-Launch (SIM)</span>
+              <span id="autoLaunchMode" style="font-size:10px;font-weight:800;padding:1px 6px;border-radius:4px;border:1px solid rgba(0,196,140,0.35);color:#00c48c;">SIM</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="autoLaunchToggle" data-fn="autoLaunchToggle" data-running="0" style="font-size:10px;font-weight:800;padding:4px 10px;border-radius:6px;cursor:pointer;background:rgba(0,196,140,0.14);border:1px solid rgba(0,196,140,0.4);color:#00c48c;">Start</button>
+              <button type="button" id="autoLaunchOnce" data-fn="autoLaunchOnce" style="font-size:10px;font-weight:800;padding:4px 10px;border-radius:6px;cursor:pointer;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.35);color:#00d4ff;">Run 1 Cycle</button>
+            </div>
+          </div>
+          <div style="margin-top:4px;font-size:10px;color:#546e7a;">Starts off. Simulation only. Live mode records alerts and does not launch.</div>
+          <div id="autoLaunchStatus" style="margin-top:6px;font-size:11px;font-weight:700;color:#cbd5e1;">Stopped</div>
+          <div id="autoLaunchDecision" style="font-size:10.5px;color:#94a3b8;min-height:16px;"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end;">
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Source
+              <select id="autoLaunchSource" data-fn="saveAutoLaunchConfig" data-evt="change" style="font-size:11px;padding:4px 6px;background:#090d17;color:#cfd8dc;border:1px solid #1a2338;border-radius:6px;">
+                <option value="both">Both</option>
+                <option value="vamp">Selective Vamps</option>
+                <option value="meta">Meta Originals</option>
+              </select>
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Mode
+              <select id="autoLaunchLaunchMode" data-fn="saveAutoLaunchConfig" data-evt="change" style="font-size:11px;padding:4px 6px;background:#090d17;color:#cfd8dc;border:1px solid #1a2338;border-radius:6px;">
+                <option value="jito">Jito</option>
+                <option value="standard">Standard</option>
+              </select>
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Cooldown min
+              <input id="autoLaunchCooldown" type="number" min="1" max="1440" step="1" value="30" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Max/day
+              <input id="autoLaunchMaxDay" type="number" min="1" max="48" step="1" value="4" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Every s
+              <input id="autoLaunchInterval" type="number" min="5" max="3600" step="1" value="60" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Meta score
+              <input id="autoLaunchMetaScore" type="number" min="0" step="0.1" value="3" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Dev SOL
+              <input id="autoLaunchDevSol" type="number" min="0.000001" step="0.01" value="0.05" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Subs
+              <input id="autoLaunchSubCount" type="number" min="0" max="12" step="1" value="2" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Sub SOL
+              <input id="autoLaunchSubSol" type="number" min="0" step="0.01" value="0.02" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Min mcap
+              <input id="autoLaunchMinMcap" type="number" min="0" step="1000" value="10000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:88px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Min liq
+              <input id="autoLaunchMinLiq" type="number" min="0" step="1000" value="5000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:80px;font-size:11px;padding:4px 6px;">
+            </label>
+            <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Min vol
+              <input id="autoLaunchMinVol" type="number" min="0" step="1000" value="8000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:80px;font-size:11px;padding:4px 6px;">
+            </label>
+          </div>
+          <div id="autoLaunchMeta" style="margin-top:6px;font-size:10.5px;color:#94a3b8;"></div>
+          <div id="autoLaunchList" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+        </div>
+
         <div id="researchDock" style="display:grid;grid-template-columns:1.4fr 0.8fr;gap:14px;">
           <div id="safetyPanel" class="bento-card" style="padding:12px;">
             <div id="safetyBanner" style="display:none;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(240,76,94,0.12);border:1px solid rgba(240,76,94,0.45);color:#fda4af;font-size:11px;font-weight:700;"></div>

@@ -22,7 +22,13 @@ const { marketCapFromFeed } = require('../public/js/chartScale');
 const { safetyChecks } = require('./safetyChecks');
 const { createStore } = require('./research/store');
 const { loadMeta } = require('./research/meta');
+const { freshState } = require('./research/exitLadder');
 const { ownLaunchSnipers } = require('./research/snipers');
+const {
+  createAutoLauncher,
+  executeSimLaunch,
+  assessTrackedMint
+} = require('./autoLauncher');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -89,6 +95,39 @@ function broadcast(data) {
 }
 tradingEngine.setBroadcaster(broadcast);
 bundler.setBroadcaster(broadcast);
+
+const autoLauncher = createAutoLauncher({
+  isSimulation: () => walletManager.simulationMode === true,
+  stateFile: path.join(__dirname, '..', 'data', 'auto-launch.json'),
+  listVampCandidates: (cfg) => vampScanner.getTrendingSolanaTokens(24, {
+    minMcap: cfg.minMcap,
+    minLiquidity: cfg.minLiquidity,
+    minVolume: cfg.minVolume
+  }),
+  assessMint: (mint) => assessTrackedMint(safetyChecks, mint),
+  loadMeta: () => loadMeta({ store: createStore() }),
+  mutateVamp: (token) => vampScanner.generateVampMutation(token, 'spin'),
+  subWalletLimit: () => walletManager.subWallets.length,
+  exitLadderStatus: () => ({
+    enabled: Boolean(tradingEngine.exitLadder && tradingEngine.exitLadder.enabled),
+    simulation: walletManager.simulationMode === true
+  }),
+  launchSim: (spec) => executeSimLaunch(spec, {
+    isSimulation: () => walletManager.simulationMode === true,
+    launchStandard: (args) => bundler.launchStandard(args),
+    launchBundle: (args) => bundler.launchBundle(args),
+    noteOwnLaunch: (mint, meta) => safetyChecks.noteOwnLaunch(mint, meta),
+    spotPrice,
+    masterAddress: () => walletManager.masterWallet.publicKey.toBase58(),
+    subAddresses: () => walletManager.subWallets.map(wallet => wallet.publicKey.toBase58()),
+    configureExitLadder: (input) => tradingEngine.configureExitLadder(input),
+    exitLadder: () => tradingEngine.exitLadder,
+    setActiveToken: (mint, holdings) => tradingEngine.setActiveToken(mint, holdings),
+    exitState: () => tradingEngine.exitState,
+    freshState,
+    broadcast
+  })
+});
 
 const liveFeed = new LiveAccountFeed({
   connection: walletManager.connection,
@@ -996,6 +1035,48 @@ app.post('/api/trading/bumper/stop', async (req, res) => {
   }
 });
 
+app.get('/api/auto-launch/status', (req, res) => {
+  res.json({ success: true, ...autoLauncher.snapshot() });
+});
+
+app.post('/api/auto-launch/config', (req, res) => {
+  try {
+    const snapshot = autoLauncher.updateConfig(req.body || {});
+    res.json({ success: true, ...snapshot });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/auto-launch/start', async (req, res) => {
+  try {
+    if (req.body && Object.keys(req.body).length) autoLauncher.updateConfig(req.body);
+    const snapshot = await autoLauncher.start();
+    res.json({ success: true, ...snapshot });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/auto-launch/stop', (req, res) => {
+  try {
+    const snapshot = autoLauncher.stop();
+    res.json({ success: true, ...snapshot });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/auto-launch/run-once', async (req, res) => {
+  try {
+    if (req.body && Object.keys(req.body).length) autoLauncher.updateConfig(req.body);
+    const result = await autoLauncher.runOnce({ manual: true });
+    res.json({ success: true, ...autoLauncher.snapshot(), result });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
 const PORT = config.PORT;
 async function startServer() {
   try {
@@ -1011,6 +1092,7 @@ async function startServer() {
     const ignored = ignoredModeMessage();
     if (ignored) console.log(ignored);
     console.log('Mode: SIMULATION (live mode is the dashboard switch and is not saved)');
+    console.log('Auto-launch: off (simulation only; live mode records alerts and does not launch)');
     console.log('=======================================================');
   });
 }

@@ -20,6 +20,17 @@ const {
   bundleBlockhash
 } = require('./portalTx');
 
+// Auto-launch passes simulationOnly so a live desk cannot fall through into a real send.
+function simOnlyGuard(simulationOnly) {
+  const isSim = walletManager.simulationMode === true;
+  if (simulationOnly === true && !isSim) {
+    const error = new ValidationError('Live mode: alerts only, auto-launch disabled');
+    error.code = 'LIVE_AUTO_LAUNCH_BLOCKED';
+    throw error;
+  }
+  return isSim;
+}
+
 class BundlerService {
   constructor() {
     this.connection = walletManager.connection;
@@ -287,9 +298,10 @@ class BundlerService {
     devSolBuy = 0.05,
     subWalletBuys = [],
     priorityFeeSol = config.PRIORITY_FEE_SOL,
-    subWalletDelaySec = 0
+    subWalletDelaySec = 0,
+    simulationOnly = false
   }) {
-    const isSim = walletManager.simulationMode;
+    const isSim = simOnlyGuard(simulationOnly);
     const amounts = requireLaunchAmounts({
       devSolBuy,
       subWalletBuys,
@@ -427,9 +439,10 @@ class BundlerService {
     devSolBuy = 0.05,
     subWalletBuys = [],
     jitoTipSol = config.DEFAULT_JITO_TIP,
-    subWalletDelaySec = 0
+    subWalletDelaySec = 0,
+    simulationOnly = false
   }) {
-    const isSim = walletManager.simulationMode;
+    const isSim = simOnlyGuard(simulationOnly);
     const amounts = requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, simulation: isSim });
     devSolBuy = amounts.devSolBuy;
     subWalletBuys = amounts.subWalletBuys;
