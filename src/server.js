@@ -30,6 +30,7 @@ const {
   assessTrackedMint
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage } = require('./socialsPreview');
+const { createCollectorManager } = require('./collectorManager');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -97,6 +98,12 @@ function broadcast(data) {
 }
 tradingEngine.setBroadcaster(broadcast);
 bundler.setBroadcaster(broadcast);
+
+const collectorManager = createCollectorManager({
+  onUpdate: (status) => broadcast({ type: 'COLLECTOR_STATUS', payload: status })
+});
+collectorManager.attachShutdownHooks();
+server.on('close', () => collectorManager.shutdown());
 
 const autoLauncher = createAutoLauncher({
   isSimulation: () => walletManager.simulationMode === true,
@@ -1038,7 +1045,19 @@ app.post('/api/trading/bumper/stop', async (req, res) => {
 });
 
 app.get('/api/auto-launch/status', (req, res) => {
-  res.json({ success: true, ...autoLauncher.snapshot() });
+  const collector = collectorManager.status();
+  res.json({
+    success: true,
+    ...autoLauncher.snapshot(),
+    collector: {
+      running: collector.running,
+      pid: collector.pid,
+      startedAt: collector.startedAt,
+      stoppedAt: collector.stoppedAt,
+      lastExitCode: collector.lastExitCode,
+      lastError: collector.lastError
+    }
+  });
 });
 
 app.post('/api/auto-launch/config', (req, res) => {
@@ -1087,6 +1106,8 @@ app.get('/api/auto-launch/socials/:mint', (req, res) => {
   sendSocialsJson(res, autoLauncher, req.params.mint);
 });
 
+collectorManager.mountRoutes(app);
+
 const PORT = config.PORT;
 async function startServer() {
   try {
@@ -1103,6 +1124,7 @@ async function startServer() {
     if (ignored) console.log(ignored);
     console.log('Mode: SIMULATION (live mode is the dashboard switch and is not saved)');
     console.log('Auto-launch: off (simulation only; live mode records alerts and does not launch)');
+    console.log('Launch collector: off (start it from the Auto-Launch panel)');
     console.log('=======================================================');
   });
 }

@@ -140,9 +140,11 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStatus();
   refreshResearch();
   loadAutoLaunchStatus();
+  loadCollectorStatus();
   setInterval(() => {
     if (document.hidden) return;
     loadAutoLaunchStatus();
+    loadCollectorStatus();
   }, 5000);
   loadMasterWallet();
   loadSubWallets();
@@ -224,6 +226,10 @@ function handleWsMessage(msg) {
   switch (msg.type) {
     case 'CONNECTED':
       noteSimulationMode(simulationModeFromUpdate(msg));
+      break;
+
+    case 'COLLECTOR_STATUS':
+      paintCollector(msg.payload || {});
       break;
 
     case 'SIMULATION_TOGGLED':
@@ -2636,6 +2642,85 @@ function paintAutoLaunch(data) {
     rowWrap.appendChild(socials);
     list.appendChild(rowWrap);
   });
+}
+
+function paintCollector(data) {
+  if (!data || !document.getElementById('collectorPill')) return;
+  const running = data.running === true;
+  const pill = document.getElementById('collectorPill');
+  pill.textContent = running ? 'Running' : 'Stopped';
+  pill.style.color = running ? '#00c48c' : '#94a3b8';
+  pill.style.borderColor = running ? 'rgba(0,196,140,0.45)' : '#334155';
+  const button = document.getElementById('collectorToggle');
+  if (button) {
+    button.dataset.running = running ? '1' : '0';
+    button.textContent = running ? 'Stop Collector' : 'Start Collector';
+    button.style.color = running ? '#fda4af' : '#00c48c';
+    button.style.borderColor = running ? 'rgba(240,76,94,0.45)' : 'rgba(0,196,140,0.4)';
+    button.style.background = running ? 'rgba(240,76,94,0.12)' : 'rgba(0,196,140,0.14)';
+  }
+  const meta = document.getElementById('collectorMeta');
+  if (meta) {
+    const bits = ['Feeds launches.jsonl and snapshots.jsonl for Meta Originals.'];
+    if (data.pid) bits.push(`pid ${data.pid}`);
+    if (data.startedAt) bits.push(`started ${data.startedAt}`);
+    if (!running && data.lastExitCode != null) bits.push(`exit ${data.lastExitCode}`);
+    if (data.lastSignal) bits.push(`signal ${data.lastSignal}`);
+    if (data.lastError) bits.push(data.lastError);
+    meta.textContent = bits.join(' · ');
+  }
+  const box = document.getElementById('collectorLogs');
+  if (!box) return;
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
+  const rows = Array.isArray(data.logs) ? data.logs : [];
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (value) => String(value == null ? '' : value);
+  box.innerHTML = rows.length
+    ? rows.map(row => `<div>${esc(`[${row.at || ''}] ${row.stream || 'log'}: ${row.line || ''}`)}</div>`).join('')
+    : `<div>${esc('Collector is off until you start it.')}</div>`;
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+async function loadCollectorStatus() {
+  if (!document.getElementById('collectorLogs')) return;
+  try {
+    const res = await apiFetch('/api/collector/status');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    paintCollector(data);
+  } catch (err) { /* the next poll retries */ }
+}
+
+async function toggleCollector() {
+  const button = document.getElementById('collectorToggle');
+  const running = button && button.dataset.running === '1';
+  try {
+    const res = await apiFetch(running ? '/api/collector/stop' : '/api/collector/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Collector toggle failed');
+    paintCollector(data);
+    showToast(data.running ? 'Launch collector started' : 'Launch collector stopped', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function clearCollectorLogs() {
+  try {
+    const res = await apiFetch('/api/collector/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not clear collector logs');
+    paintCollector(data);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }
 
 async function loadAutoLaunchStatus() {
