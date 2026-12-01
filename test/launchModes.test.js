@@ -35,6 +35,8 @@ test('a minimum market cap is applied before the display limit', async () => {
   const originalGet = axios.get;
   const originalPump = vampScanner.getPumpFunMovers.bind(vampScanner);
   let seenLimit = null;
+  const previousInterval = vampScanner.geckoIntervalMs;
+  vampScanner.geckoIntervalMs = 0;
   axios.get = async () => { throw new Error('offline'); };
   vampScanner.getPumpFunMovers = async (limit) => {
     seenLimit = limit;
@@ -51,6 +53,7 @@ test('a minimum market cap is applied before the display limit', async () => {
     assert.equal(list.hidden, 7);
   } finally {
     axios.get = originalGet;
+    vampScanner.geckoIntervalMs = previousInterval;
     vampScanner.getPumpFunMovers = originalPump;
   }
 });

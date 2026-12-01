@@ -56,6 +56,8 @@ test('a market-cap floor drops cheaper coins and sorts the rest descending', () 
 test('one failing source still leaves coins from the sources that answered', async () => {
   const originalGet = axios.get;
   vampScanner.clearSourceCache();
+  const previousInterval = vampScanner.geckoIntervalMs;
+  vampScanner.geckoIntervalMs = 0;
   const calls = [];
   axios.get = async (url) => {
     calls.push(String(url));
@@ -86,6 +88,7 @@ test('one failing source still leaves coins from the sources that answered', asy
     assert.equal(geckoCalls.length, 1);
   } finally {
     axios.get = originalGet;
+    vampScanner.geckoIntervalMs = previousInterval;
     vampScanner.clearSourceCache();
   }
 });

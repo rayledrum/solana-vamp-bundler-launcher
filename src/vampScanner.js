@@ -4,6 +4,39 @@ const { collectVampMetadata } = require('./vampMetadata');
 
 const SOURCE_TIMEOUT_MS = 6000;
 const SOURCE_CACHE_MS = 60 * 1000;
+const GECKO_INTERVAL_MS = 2100;
+const GECKO_MAX_RETRIES = 2;
+const GECKO_RETRY_CAP_MS = 8000;
+const GECKO_COOLDOWN_MS = 5000;
+
+function isGeckoUrl(url) {
+  return String(url || '').includes('api.geckoterminal.com');
+}
+
+function headerValue(headers, name) {
+  if (!headers) return null;
+  const value = headers[name] != null ? headers[name] : headers[String(name).toLowerCase()];
+  if (Array.isArray(value)) return value[0] == null ? null : String(value[0]);
+  return value == null ? null : String(value);
+}
+
+function retryAfterMs(err, now = Date.now(), capMs = GECKO_RETRY_CAP_MS) {
+  const header = headerValue(err && err.response && err.response.headers, 'retry-after');
+  let wait = 1000;
+  if (header != null) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) wait = Math.max(0, seconds * 1000);
+    else {
+      const at = Date.parse(header);
+      if (Number.isFinite(at)) wait = Math.max(0, at - now);
+    }
+  }
+  return Math.min(capMs, wait);
+}
+
+function isHttp429(err) {
+  return Boolean(err && err.response && err.response.status === 429);
+}
 const SOL = 'So11111111111111111111111111111111111111112';
 const PUMP_DESC_PAGES = [
   { offset: 0, low: 5100000, high: Infinity },
@@ -47,21 +80,83 @@ function pumpCoinsUrl({ offset = 0, sort = 'market_cap', order = 'DESC', complet
 class VampScanner {
   constructor() {
     this.sourceCache = new Map();
+    this.geckoIntervalMs = GECKO_INTERVAL_MS;
+    this.geckoNextAt = 0;
+    this.geckoChain = Promise.resolve();
+    this.geckoCooldownUntil = 0;
+    this.geckoCooldownLogged = false;
+    this.now = () => Date.now();
+    this.sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
   }
 
   clearSourceCache() {
     this.sourceCache.clear();
   }
 
+  async paceGecko() {
+    const interval = Number(this.geckoIntervalMs) || 0;
+    if (!(interval > 0)) return;
+    const run = this.geckoChain.then(async () => {
+      const wait = Math.max(0, (this.geckoNextAt || 0) - this.now());
+      if (wait) await this.sleep(wait);
+      this.geckoNextAt = this.now() + interval;
+    });
+    this.geckoChain = run.catch(() => {});
+    return run;
+  }
+
+  geckoCooling() {
+    if (this.geckoCooldownUntil && this.now() >= this.geckoCooldownUntil) {
+      this.geckoCooldownUntil = 0;
+      this.geckoCooldownLogged = false;
+    }
+    return this.geckoCooldownUntil > this.now();
+  }
+
+  startGeckoCooldown(err) {
+    const wait = Math.max(GECKO_COOLDOWN_MS, retryAfterMs(err, this.now()));
+    this.geckoCooldownUntil = this.now() + wait;
+    if (!this.geckoCooldownLogged) {
+      this.geckoCooldownLogged = true;
+      console.warn('[VampScanner] GeckoTerminal rate limited; backing off');
+    }
+  }
+
   async cachedGet(url) {
     const hit = this.sourceCache.get(url);
-    if (hit && Date.now() - hit.at < SOURCE_CACHE_MS) return hit.data;
-    const res = await axios.get(url, {
-      timeout: SOURCE_TIMEOUT_MS,
-      headers: { Accept: 'application/json' }
-    });
-    this.sourceCache.set(url, { at: Date.now(), data: res.data });
-    return res.data;
+    if (hit && this.now() - hit.at < SOURCE_CACHE_MS) return hit.data;
+    const gecko = isGeckoUrl(url);
+    if (gecko && this.geckoCooling()) {
+      const err = new Error('GeckoTerminal rate limit cooldown');
+      err.code = 'GECKO_RATE_LIMIT';
+      throw err;
+    }
+    if (gecko) await this.paceGecko();
+    let attempt = 0;
+    while (true) {
+      try {
+        const res = await axios.get(url, {
+          timeout: SOURCE_TIMEOUT_MS,
+          headers: { Accept: 'application/json' }
+        });
+        this.sourceCache.set(url, { at: this.now(), data: res.data });
+        return res.data;
+      } catch (err) {
+        if (gecko && isHttp429(err) && attempt < GECKO_MAX_RETRIES) {
+          attempt += 1;
+          await this.sleep(retryAfterMs(err, this.now()));
+          await this.paceGecko();
+          continue;
+        }
+        if (gecko && isHttp429(err)) {
+          this.startGeckoCooldown(err);
+          const wrapped = new Error('GeckoTerminal rate limit');
+          wrapped.code = 'GECKO_RATE_LIMIT';
+          throw wrapped;
+        }
+        throw err;
+      }
+    }
   }
 
   tokensFromGecko(data, dexId) {
@@ -176,6 +271,7 @@ class VampScanner {
         const data = await this.cachedGet(url);
         tokens.push(...this.tokensFromGecko(data, dexId));
       } catch (err) {
+        if (err && err.code === 'GECKO_RATE_LIMIT') continue;
         console.warn(`[VampScanner] ${dexId} page ${page} failed:`, err.message);
       }
     }
@@ -525,4 +621,7 @@ class VampScanner {
 }
 
 module.exports = new VampScanner();
+module.exports.VampScanner = VampScanner;
+module.exports.retryAfterMs = retryAfterMs;
+module.exports.GECKO_INTERVAL_MS = GECKO_INTERVAL_MS;
 

@@ -175,6 +175,8 @@ test('trending does not invent coins or pad the limit to 24', async () => {
   const originalGet = axios.get;
   const originalPump = vampScanner.getPumpFunMovers.bind(vampScanner);
   let seenLimit = null;
+  const previousInterval = vampScanner.geckoIntervalMs;
+  vampScanner.geckoIntervalMs = 0;
   axios.get = async () => { throw new Error('offline'); };
   vampScanner.getPumpFunMovers = async (limit) => {
     seenLimit = limit;
@@ -193,6 +195,7 @@ test('trending does not invent coins or pad the limit to 24', async () => {
     assert.equal(merged.length, 2);
   } finally {
     axios.get = originalGet;
+    vampScanner.geckoIntervalMs = previousInterval;
     vampScanner.getPumpFunMovers = originalPump;
   }
 });
