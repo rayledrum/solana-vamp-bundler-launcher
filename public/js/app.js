@@ -4455,6 +4455,85 @@ async function inspectCustomVampCaFromLaunchpad() {
 }
 window.inspectCustomVampCaFromLaunchpad = inspectCustomVampCaFromLaunchpad;
 
+function fileFromDataUrl(dataUrl, fileName) {
+  const match = /^data:([^;,]+)(;base64)?,(.*)$/i.exec(String(dataUrl || ''));
+  if (!match) return null;
+  let bytes;
+  try {
+    if (match[2]) {
+      const binary = atob(match[3].replace(/\s+/g, ''));
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    } else {
+      bytes = new TextEncoder().encode(decodeURIComponent(match[3]));
+    }
+  } catch (err) {
+    return null;
+  }
+  const type = match[1] || 'image/png';
+  const name = fileName || (type.includes('svg') ? 'logo.svg' : 'logo.png');
+  return new File([bytes], name, { type });
+}
+
+function paintGeneratedCoin(data) {
+  const name = document.getElementById('tokenName');
+  const symbol = document.getElementById('tokenSymbol');
+  const description = document.getElementById('tokenDescription');
+  if (name) name.value = data.name || '';
+  if (symbol) symbol.value = data.symbol || '';
+  if (description) description.value = data.description || '';
+  state.launchDraft = Object.assign({}, state.launchDraft || {}, {
+    name: data.name || '',
+    symbol: data.symbol || '',
+    description: data.description || ''
+  });
+  try { localStorage.setItem('launchDraft', JSON.stringify(state.launchDraft)); } catch (err) { /* storage can be blocked */ }
+  const file = fileFromDataUrl(data.imageDataUrl, data.imageFileName);
+  const preview = document.getElementById('logoPreview');
+  const placeholder = document.getElementById('logoIconPlaceholder');
+  if (file) {
+    state.logoFile = file;
+    state.vampedImageUrl = null;
+    if (preview) {
+      preview.src = data.imageDataUrl;
+      preview.style.display = 'block';
+    }
+    if (placeholder) placeholder.style.display = 'none';
+  }
+  const status = document.getElementById('generateCoinStatus');
+  if (status) status.textContent = data.note || (data.source === 'meta-brief' ? 'Loaded from Meta Scout queue' : 'Loaded from local generator');
+  const link = document.getElementById('generateCoinSocials');
+  if (link) {
+    const href = String(data.socialsUrl || '');
+    if (href.startsWith('/socials.html?')) {
+      link.href = href;
+      link.style.display = 'inline';
+    } else {
+      link.style.display = 'none';
+    }
+  }
+}
+
+async function generateLaunchCoin() {
+  const button = document.getElementById('btnGenerateCoin');
+  if (button) button.disabled = true;
+  try {
+    const res = await apiFetch('/api/launchpad/generate-coin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not generate a coin');
+    paintGeneratedCoin(data);
+    showToast(data.note || 'Coin loaded', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function captureLaunchDraft(el) {
   if (!state.launchDraft || !el) return;
   const map = {

@@ -47,6 +47,7 @@ function launcher(overrides = {}) {
     isSimulation: () => (overrides.isSimulation ? overrides.isSimulation() : sim),
     now: () => (overrides.now ? overrides.now() : T0),
     stateFile: overrides.stateFile,
+    metaBriefFile: overrides.metaBriefFile || path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'auto-launch-brief-')), 'meta-brief.json'),
     listVampCandidates: overrides.listVampCandidates || (async () => []),
     assessMint: overrides.assessMint || (async () => ({ ok: true })),
     loadMeta: overrides.loadMeta || (async () => ({ windows: { '1h': [] } })),

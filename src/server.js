@@ -11,7 +11,7 @@ const vampScanner = require('./vampScanner');
 const pumpfun = require('./pumpfun');
 const tradingEngine = require('./tradingEngine');
 const { createAuthMiddleware, loadOrCreateApiToken, tokenAccepted } = require('./auth');
-const { fetchHttpsImage, sendConceptImage } = require('./safeImage');
+const { fetchHttpsImage, sendConceptImage, readConceptImage } = require('./safeImage');
 const { applySimulationChange, ignoredModeMessage } = require('./simulationMode');
 const { LiveAccountFeed } = require('./liveFeed');
 const { CurveFeed } = require('./curveFeed');
@@ -29,9 +29,10 @@ const {
   createAutoLauncher,
   executeSimLaunch,
   assessTrackedMint,
+  attachLaunchpadRoutes,
   attachMetaBriefRoutes
 } = require('./autoLauncher');
-const { sendSocialsJson, sendSocialsPage } = require('./socialsPreview');
+const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socialsPreview');
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
 const {
@@ -85,6 +86,28 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.get('/socials.html', (req, res) => {
+  const query = req.query || {};
+  let image = null;
+  if (query.imageFile) {
+    const art = readConceptImage(String(query.imageFile));
+    if (art) image = art.dataUrl;
+  }
+  const landing = renderLandingPage({
+    name: query.name,
+    symbol: query.symbol,
+    description: query.description,
+    theme: query.theme,
+    source: 'meta',
+    mint: 'pending',
+    image
+  });
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.set('Content-Security-Policy', "default-src 'none'; script-src 'none'; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Cache-Control', 'no-store');
+  res.send(landing.html);
+});
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.use('/api', requireApiToken);
 
@@ -1135,6 +1158,7 @@ app.get('/api/auto-launch/socials/:mint', (req, res) => {
 });
 
 collectorManager.mountRoutes(app);
+attachLaunchpadRoutes(app, autoLauncher);
 attachMetaBriefRoutes(app, autoLauncher);
 
 const PORT = config.PORT;

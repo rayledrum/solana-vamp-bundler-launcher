@@ -1,6 +1,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const express = require('express');
 const { buildOriginalMetadata } = require('../src/autoLauncher');
@@ -100,6 +101,7 @@ describe('sim socials preview', () => {
     const bot = createAutoLauncher({
       isSimulation: () => true,
       now: () => Date.parse('2026-06-01T12:00:00.000Z'),
+      metaBriefFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'socials-brief-')), 'meta-brief.json'),
       loadMeta: async () => ({ windows: { '1h': [{ theme: 'cat', momentum: 8, count: 2 }] } }),
       launchSim: async (spec) => ({
         success: true,

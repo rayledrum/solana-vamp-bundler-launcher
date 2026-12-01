@@ -9,8 +9,10 @@ const { readConceptImage } = require('./safeImage');
 const {
   DEFAULT_FILE: DEFAULT_BRIEF_FILE,
   normalizeBrief,
+  briefActive,
   briefSummary,
   nextQueuedConcept,
+  markConceptStaged,
   markConceptLaunched,
   readBrief,
   writeBrief,
@@ -962,6 +964,56 @@ function createAutoLauncher(deps = {}) {
     return snapshot();
   }
 
+  function queuedLeft(brief, exceptId) {
+    return (brief.concepts || []).filter(row => row && row.status !== 'launched' && row.status !== 'staged' && row.id !== exceptId).length;
+  }
+
+  async function fallbackConcept(recent) {
+    let theme = null;
+    if (typeof deps.loadMeta === 'function') {
+      try {
+        const picked = pickMetaTheme(await deps.loadMeta(), {
+          minMetaScore: state.config.minMetaScore,
+          recentThemes: recent.themes
+        });
+        theme = picked && picked.theme;
+      } catch (err) {
+        theme = null;
+      }
+    }
+    const base = buildOriginalMetadata(theme || { theme: 'meta' }, { recentSymbols: recent.symbols });
+    return {
+      name: base.name,
+      symbol: base.symbol,
+      description: base.description,
+      theme: base.theme,
+      imageDataUrl: svgBadgeDataUrl(base.symbol),
+      imageFileName: null,
+      left: 0
+    };
+  }
+
+  async function generateCoin() {
+    const at = now();
+    const recent = recentSets(at);
+    const raw = readBrief(briefFile());
+    const parsed = raw ? normalizeBrief(raw, at) : null;
+    const brief = parsed && parsed.ok && briefActive(parsed.brief, at) ? parsed.brief : null;
+    const concept = brief ? nextQueuedConcept(brief, { symbols: recent.symbols, names: recent.names }) : null;
+    if (!concept) return presentGeneratedCoin(await fallbackConcept(recent), 'fallback');
+    const art = conceptArt(concept.imagePath);
+    writeBrief(briefFile(), markConceptStaged(brief, concept.id, at));
+    return presentGeneratedCoin({
+      name: concept.name,
+      symbol: concept.symbol,
+      description: concept.description || brief.rationale || '',
+      theme: String(brief.theme || '').toLowerCase(),
+      imageDataUrl: art ? art.dataUrl : svgBadgeDataUrl(concept.symbol),
+      imageFileName: art ? art.fileName : null,
+      left: queuedLeft(brief, concept.id)
+    }, 'meta-brief');
+  }
+
   function socialsPreview(mint) {
     const key = String(mint || '').trim();
     if (!key) return null;
@@ -989,8 +1041,68 @@ function createAutoLauncher(deps = {}) {
     socialsPreview,
     metaBriefSummary,
     saveMetaBrief,
-    clearMetaBrief
+    clearMetaBrief,
+    generateCoin
   };
+}
+
+function svgBadgeDataUrl(symbol) {
+  const label = escapeXml(String(symbol || 'COIN').slice(0, 4));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#111827"/><text x="32" y="38" text-anchor="middle" fill="#00d4ff" font-size="14" font-family="sans-serif">${label}</text></svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+}
+
+function presentGeneratedCoin(spec, source) {
+  const preview = buildSocialsPreview({
+    mint: 'pending',
+    name: spec.name,
+    symbol: spec.symbol,
+    description: spec.description,
+    theme: spec.theme,
+    source: 'meta',
+    image: spec.imageDataUrl
+  });
+  const params = new URLSearchParams({
+    name: spec.name,
+    symbol: spec.symbol,
+    description: spec.description || '',
+    theme: spec.theme || '',
+    source
+  });
+  if (spec.imageFileName) params.set('imageFile', spec.imageFileName);
+  return {
+    name: spec.name,
+    symbol: spec.symbol,
+    description: spec.description,
+    theme: spec.theme || null,
+    source,
+    imageDataUrl: spec.imageDataUrl,
+    imageUrl: spec.imageFileName ? `/api/auto-launch/concept-image/${encodeURIComponent(spec.imageFileName)}` : null,
+    imageFileName: spec.imageFileName || null,
+    socials: {
+      x: preview.x,
+      telegram: preview.telegram,
+      description: preview.description
+    },
+    socialsUrl: `/socials.html?${params.toString()}`,
+    note: source === 'meta-brief'
+      ? `Loaded from Meta Scout queue (${spec.left} left)`
+      : 'Meta brief queue empty — used local generator',
+    queuedLeft: source === 'meta-brief' ? spec.left : 0,
+    launched: false
+  };
+}
+
+function attachLaunchpadRoutes(app, launcher) {
+  app.post('/api/launchpad/generate-coin', async (req, res) => {
+    try {
+      const coin = await launcher.generateCoin();
+      res.json({ success: true, ...coin, launched: false });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      res.status(status).json({ error: err.message || 'Could not generate a coin' });
+    }
+  });
 }
 
 function attachMetaBriefRoutes(app, launcher) {
@@ -1023,5 +1135,6 @@ module.exports = {
   armSimExitLadder,
   executeSimLaunch,
   createAutoLauncher,
+  attachLaunchpadRoutes,
   attachMetaBriefRoutes
 };

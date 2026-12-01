@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
+const MAX_CONCEPTS = 12;
 const DEFAULT_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_FILE = path.join(__dirname, '..', '..', 'data', 'research', 'meta-brief.json');
 const INACTIVE = {
@@ -49,13 +50,13 @@ function normalizeBrief(input, now = Date.now()) {
   const theme = cleanLine(input.theme, 40);
   if (!theme) return { ok: false, reason: 'meta brief theme is required' };
   const concepts = [];
-  const rows = Array.isArray(input.concepts) ? input.concepts.slice(0, 12) : [];
+  const rows = Array.isArray(input.concepts) ? input.concepts.slice(0, MAX_CONCEPTS) : [];
   rows.forEach((row) => {
     if (!row || typeof row !== 'object') return;
     const name = cleanLine(row.name, 32);
     const symbol = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
     if (!name || symbol.length < 2) return;
-    const status = row.status === 'launched' ? 'launched' : 'queued';
+    const status = row.status === 'launched' ? 'launched' : (row.status === 'staged' ? 'staged' : 'queued');
     concepts.push({
       id: conceptId(row, symbol),
       name,
@@ -65,6 +66,7 @@ function normalizeBrief(input, now = Date.now()) {
       imageUrl: httpsConceptUrl(row.imageUrl),
       status,
       launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : null,
+      stagedAt: status === 'staged' && row.stagedAt ? String(row.stagedAt) : null,
       mint: status === 'launched' && row.mint ? String(row.mint) : null
     });
   });
@@ -89,7 +91,7 @@ function briefActive(brief, now = Date.now()) {
 function briefSummary(brief, now = Date.now()) {
   if (!brief || !brief.theme) return { ...INACTIVE, concepts: [] };
   const concepts = Array.isArray(brief.concepts) ? brief.concepts : [];
-  const queued = concepts.filter(row => row.status !== 'launched');
+  const queued = concepts.filter(row => row.status !== 'launched' && row.status !== 'staged');
   const launched = concepts.filter(row => row.status === 'launched');
   if (!briefActive(brief, now)) {
     return {
@@ -119,7 +121,7 @@ function publicConcept(row) {
     id: row.id,
     name: row.name,
     symbol: row.symbol,
-    status: row.status === 'launched' ? 'launched' : 'queued',
+    status: row.status === 'launched' ? 'launched' : (row.status === 'staged' ? 'staged' : 'queued'),
     mint: row.mint || null,
     imagePath: row.imagePath || null,
     imageUrl: row.imageUrl || null
@@ -129,12 +131,21 @@ function publicConcept(row) {
 function nextQueuedConcept(brief, { symbols = new Set(), names = new Set() } = {}) {
   const rows = brief && Array.isArray(brief.concepts) ? brief.concepts : [];
   for (const row of rows) {
-    if (!row || row.status === 'launched') continue;
+    if (!row || row.status === 'launched' || row.status === 'staged') continue;
     if (symbols.has(String(row.symbol || '').toUpperCase())) continue;
     if (names.has(String(row.name || '').toLowerCase())) continue;
     return row;
   }
   return null;
+}
+
+function markConceptStaged(brief, id, at) {
+  const key = String(id || '');
+  const concepts = (brief.concepts || []).map((row) => {
+    if (row.id !== key && row.symbol !== key) return row;
+    return { ...row, status: 'staged', stagedAt: new Date(at).toISOString() };
+  });
+  return { ...brief, concepts };
 }
 
 function markConceptLaunched(brief, id, { mint, at }) {
@@ -175,6 +186,7 @@ function clearBrief(file) {
 }
 
 module.exports = {
+  MAX_CONCEPTS,
   DEFAULT_TTL_MS,
   DEFAULT_FILE,
   INACTIVE,
@@ -182,6 +194,7 @@ module.exports = {
   briefActive,
   briefSummary,
   nextQueuedConcept,
+  markConceptStaged,
   markConceptLaunched,
   readBrief,
   writeBrief,
