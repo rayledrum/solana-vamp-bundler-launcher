@@ -5,6 +5,7 @@ const { ValidationError } = require('./validation');
 const { freshState } = require('./research/exitLadder');
 const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow } = require('./socialsPreview');
 const { topRisingCluster } = require('./research/metaSummary');
+const { readConceptImage } = require('./safeImage');
 const {
   DEFAULT_FILE: DEFAULT_BRIEF_FILE,
   normalizeBrief,
@@ -552,6 +553,7 @@ function createAutoLauncher(deps = {}) {
         name: row.name,
         description: decision.description || '',
         image: decision.image || null,
+        imageFile: decision.imageFile || null,
         exitLadderArmed: row.exitLadderArmed,
         simulation: true,
         launchMode: state.config.launchMode
@@ -560,6 +562,10 @@ function createAutoLauncher(deps = {}) {
       launchRow.image = preview.image;
       launchRow.description = preview.description;
       launchRow.socialsPreview = preview;
+      if (launchRow.imageFile && typeof launchRow.image === 'string' && launchRow.image.length > 60000) {
+        launchRow.image = null;
+        if (launchRow.socialsPreview) launchRow.socialsPreview.image = null;
+      }
       state.launches.push(launchRow);
       if (decision.fromBrief && decision.briefConceptId) {
         noteBriefLaunch(decision.briefConceptId, row.mint, row.at);
@@ -650,19 +656,37 @@ function createAutoLauncher(deps = {}) {
     return deps.metaBriefFile || DEFAULT_BRIEF_FILE;
   }
 
+  function imagesDir() {
+    return deps.metaImagesDir || null;
+  }
+
+  function conceptArt(imagePath) {
+    if (!imagePath) return null;
+    try {
+      return readConceptImage(imagePath, imagesDir() ? { dir: imagesDir() } : {});
+    } catch (err) {
+      return null;
+    }
+  }
+
   function metaBriefSummary() {
     const raw = readBrief(briefFile());
     if (!raw) return briefSummary(null, now());
     const parsed = normalizeBrief(raw, now());
     if (!parsed.ok) return briefSummary(null, now());
-    return briefSummary(parsed.brief, now());
+    const summary = briefSummary(parsed.brief, now());
+    summary.concepts = (summary.concepts || []).map((row) => {
+      const art = conceptArt(row.imagePath);
+      return { ...row, imageFile: art ? art.fileName : null };
+    });
+    return summary;
   }
 
   function saveMetaBrief(input) {
     const parsed = normalizeBrief(input, now());
     if (!parsed.ok) throw new ValidationError(parsed.reason);
     writeBrief(briefFile(), parsed.brief);
-    return briefSummary(parsed.brief, now());
+    return metaBriefSummary();
   }
 
   function clearMetaBrief() {
@@ -691,6 +715,8 @@ function createAutoLauncher(deps = {}) {
     });
     if (!concept) return null;
     const base = buildOriginalMetadata({ theme: parsed.brief.theme }, { recentSymbols: recent.symbols });
+    const art = conceptArt(concept.imagePath);
+    const remote = concept.imageUrl || null;
     return {
       ...base,
       name: concept.name,
@@ -699,7 +725,9 @@ function createAutoLauncher(deps = {}) {
       theme: String(parsed.brief.theme || '').toLowerCase(),
       source: 'meta',
       fromBrief: true,
-      briefConceptId: concept.id
+      briefConceptId: concept.id,
+      image: art ? art.dataUrl : (remote || base.image),
+      imageFile: art ? art.fileName : null
     };
   }
 
@@ -867,6 +895,7 @@ function createAutoLauncher(deps = {}) {
       mint: out.mint,
       description: selected.spec.description || '',
       image: selected.spec.image || null,
+      imageFile: selected.spec.imageFile || null,
       fromBrief: selected.spec.fromBrief === true,
       briefConceptId: selected.spec.briefConceptId || null,
       exitLadderArmed: out.exitLadderArmed === true,
@@ -936,7 +965,15 @@ function createAutoLauncher(deps = {}) {
     if (!key) return null;
     const row = state.launches.find(item => item && item.mint === key && item.simulation !== false);
     if (!row) return null;
-    return presentSocials(row);
+    const view = { ...row, socialsPreview: row.socialsPreview ? { ...row.socialsPreview } : null };
+    if (view.imageFile && !view.image) {
+      const art = conceptArt(view.imageFile);
+      if (art) {
+        view.image = art.dataUrl;
+        if (view.socialsPreview) view.socialsPreview.image = art.dataUrl;
+      }
+    }
+    return presentSocials(view);
   }
 
   load();

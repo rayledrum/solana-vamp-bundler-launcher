@@ -193,6 +193,21 @@ body {
   text-align: left;
 }
 
+.meta-brief-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta-brief-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #111827;
+  border: 1px solid #1a2338;
+}
+
 .auto-launch-thumb,
 .auto-launch-monogram {
   width: 52px;

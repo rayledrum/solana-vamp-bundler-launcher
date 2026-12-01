@@ -26,9 +26,22 @@ function clip(value, max) {
   return text.slice(0, Math.max(0, max - 1)).trimEnd() + '…';
 }
 
+function rasterDataUrl(raw) {
+  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([a-z0-9+/=\s]+)$/i.exec(raw);
+  if (!match || raw.length > 3_000_000) return null;
+  let buffer;
+  try { buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64'); } catch (err) { return null; }
+  const ext = match[1].toLowerCase() === 'jpg' ? '.jpg' : `.${match[1].toLowerCase()}`;
+  const png = ext === '.png' && buffer[0] === 0x89 && buffer[1] === 0x50;
+  const jpg = (ext === '.jpg' || ext === '.jpeg') && buffer[0] === 0xff && buffer[1] === 0xd8;
+  const webp = ext === '.webp' && buffer.slice(0, 4).toString('ascii') === 'RIFF';
+  return png || jpg || webp ? raw : null;
+}
+
 function safePreviewImage(value) {
   const raw = String(value || '').trim();
-  if (!raw || raw.length > MAX_IMAGE_CHARS) return null;
+  if (!raw) return null;
+  if (raw.length > MAX_IMAGE_CHARS) return rasterDataUrl(raw);
   if (/^javascript:/i.test(raw) || /^data:text\/html/i.test(raw)) return null;
   if (/^https:\/\//i.test(raw)) {
     try {
@@ -303,9 +316,10 @@ function publicLaunchRow(row) {
     symbol: sourceRow.symbol || (preview && preview.symbol) || null,
     name: sourceRow.name || (preview && preview.name) || null,
     description,
-    image,
-    imageDataUrl: image && image.startsWith('data:image/') ? image : null,
+    image: image && image.length > 60000 ? null : image,
+    imageDataUrl: image && image.startsWith('data:image/') && image.length <= 60000 ? image : null,
     imageUrl: image && image.startsWith('https://') ? image : null,
+    imageFile: /^[A-Za-z0-9._-]{1,80}$/.test(String(sourceRow.imageFile || '')) ? sourceRow.imageFile : null,
     exitLadderArmed: sourceRow.exitLadderArmed === true,
     simulation: sourceRow.simulation !== false,
     launchMode: sourceRow.launchMode || null,

@@ -21,7 +21,17 @@ function parseTime(value) {
 }
 
 function cleanLine(value, max) {
-  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return String(value || '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function httpsConceptUrl(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return url.href;
+  } catch (err) {
+    return null;
+  }
 }
 
 function conceptId(row, symbol) {
@@ -51,6 +61,8 @@ function normalizeBrief(input, now = Date.now()) {
       name,
       symbol,
       description: cleanLine(row.description, 180),
+      imagePath: cleanLine(row.imagePath, 240) || null,
+      imageUrl: httpsConceptUrl(row.imageUrl),
       status,
       launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : null,
       mint: status === 'launched' && row.mint ? String(row.mint) : null
@@ -108,7 +120,9 @@ function publicConcept(row) {
     name: row.name,
     symbol: row.symbol,
     status: row.status === 'launched' ? 'launched' : 'queued',
-    mint: row.mint || null
+    mint: row.mint || null,
+    imagePath: row.imagePath || null,
+    imageUrl: row.imageUrl || null
   };
 }
 
