@@ -65,7 +65,8 @@ function normalizeBrief(input, now = Date.now()) {
       imagePath: cleanLine(row.imagePath, 240) || null,
       imageUrl: httpsConceptUrl(row.imageUrl),
       status,
-      launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : null,
+      used: row.used === true,
+      launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : (row.launchedAt ? String(row.launchedAt) : null),
       stagedAt: status === 'staged' && row.stagedAt ? String(row.stagedAt) : null,
       mint: status === 'launched' && row.mint ? String(row.mint) : null
     });
@@ -128,12 +129,41 @@ function publicConcept(row) {
   };
 }
 
-function nextQueuedConcept(brief, { symbols = new Set(), names = new Set() } = {}) {
+function identityKey(kind, value) {
+  const text = String(value || '');
+  if (kind === 'symbol') return text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (kind === 'slug') return text.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function conceptKeys(row) {
+  return {
+    symbol: identityKey('symbol', row && row.symbol),
+    name: identityKey('name', row && row.name),
+    slug: identityKey('slug', row && (row.slug || row.id || row.symbol))
+  };
+}
+
+function conceptMarkedLaunched(row) {
+  if (!row) return false;
+  return row.status === 'launched' || row.used === true || Boolean(row.launchedAt);
+}
+
+function matchesUsed(row, used = {}) {
+  if (conceptMarkedLaunched(row)) return true;
+  const keys = conceptKeys(row);
+  if (keys.symbol && used.symbols && used.symbols.has(keys.symbol)) return true;
+  if (keys.name && used.names && used.names.has(keys.name)) return true;
+  if (keys.slug && used.slugs && used.slugs.has(keys.slug)) return true;
+  return false;
+}
+
+function nextQueuedConcept(brief, { symbols = new Set(), names = new Set(), slugs = new Set() } = {}) {
   const rows = brief && Array.isArray(brief.concepts) ? brief.concepts : [];
+  const used = { symbols, names, slugs };
   for (const row of rows) {
-    if (!row || row.status === 'launched' || row.status === 'staged') continue;
-    if (symbols.has(String(row.symbol || '').toUpperCase())) continue;
-    if (names.has(String(row.name || '').toLowerCase())) continue;
+    if (!row || row.status === 'staged') continue;
+    if (matchesUsed(row, used)) continue;
     return row;
   }
   return null;
@@ -193,6 +223,9 @@ module.exports = {
   normalizeBrief,
   briefActive,
   briefSummary,
+  identityKey,
+  conceptKeys,
+  matchesUsed,
   nextQueuedConcept,
   markConceptStaged,
   markConceptLaunched,

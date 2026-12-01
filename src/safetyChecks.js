@@ -593,9 +593,10 @@ function createSafetyChecks(options = {}) {
   }
 
   function loadLaunched() {
-    const data = readJson(launchedFile, { mints: [], simulated: {} });
+    const data = readJson(launchedFile, { mints: [], simulated: {}, identities: {} });
     if (!Array.isArray(data.mints)) data.mints = [];
     if (!data.simulated || typeof data.simulated !== 'object' || Array.isArray(data.simulated)) data.simulated = {};
+    if (!data.identities || typeof data.identities !== 'object' || Array.isArray(data.identities)) data.identities = {};
     return data;
   }
 
@@ -606,6 +607,20 @@ function createSafetyChecks(options = {}) {
 
   function listOwnLaunches() {
     return loadLaunched().mints;
+  }
+
+  function listOwnLaunchRecords() {
+    const data = loadLaunched();
+    return data.mints.map(mint => {
+      const identity = data.identities[mint] || {};
+      const simulated = data.simulated[mint] || {};
+      return {
+        mint,
+        symbol: identity.symbol || simulated.symbol || null,
+        name: identity.name || simulated.name || null,
+        slug: identity.slug || identity.symbol || simulated.symbol || null
+      };
+    });
   }
 
   function isSimLaunch(mint) {
@@ -622,6 +637,12 @@ function createSafetyChecks(options = {}) {
     if (!mint) return;
     const data = loadLaunched();
     if (!data.mints.includes(mint)) data.mints.push(mint);
+    const previous = data.identities[mint] || {};
+    const symbol = meta && meta.symbol ? String(meta.symbol) : (previous.symbol || null);
+    const name = meta && meta.name ? String(meta.name) : (previous.name || null);
+    if (symbol || name) {
+      data.identities[mint] = { symbol, name, slug: symbol, at: Date.now() };
+    }
     if (meta && meta.simulated === true) {
       const curveSol = Number(meta.curveSol);
       const priceSol = Number(meta.priceSol);
@@ -629,11 +650,11 @@ function createSafetyChecks(options = {}) {
         at: Date.now(),
         curveSol: Number.isFinite(curveSol) ? curveSol : null,
         priceSol: Number.isFinite(priceSol) && priceSol > 0 ? priceSol : null,
-        symbol: meta.symbol ? String(meta.symbol) : null,
-        name: meta.name ? String(meta.name) : null
+        symbol,
+        name
       };
     }
-    writeJson(launchedFile, { mints: data.mints, simulated: data.simulated });
+    writeJson(launchedFile, { mints: data.mints, simulated: data.simulated, identities: data.identities });
   }
 
   function simLaunchReport(mint) {
@@ -1143,6 +1164,7 @@ function createSafetyChecks(options = {}) {
     simLaunchMeta,
     simLaunchChart,
     listOwnLaunches,
+    listOwnLaunchRecords,
     noteOwnLaunch,
     listBlacklist,
     addBlacklist,
