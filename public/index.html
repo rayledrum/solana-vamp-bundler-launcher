@@ -1185,6 +1185,40 @@
   <!-- Toast container -->
   <div id="toastContainer" style="position:fixed;bottom:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:7px;pointer-events:none;"></div>
 
+  <div id="autoLaunchSocialsModal" style="display:none;position:fixed;inset:0;background:rgba(5,7,15,0.85);backdrop-filter:blur(6px);z-index:10000;align-items:center;justify-content:center;padding:16px;">
+    <div style="background:#0d1120;border:1px solid #233554;border-radius:12px;width:100%;max-width:760px;max-height:92vh;overflow:auto;box-shadow:0 25px 50px -12px rgba(0,0,0,0.7);">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #1a253d;background:#090d18;position:sticky;top:0;">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:#e2e8f0;letter-spacing:0.06em;text-transform:uppercase;">Socials preview (SIM)</div>
+          <div id="autoLaunchSocialsTitle" style="font-size:11px;color:#78909c;margin-top:2px;">Nothing is posted.</div>
+        </div>
+        <button type="button" data-fn="closeAutoLaunchSocials" style="background:none;border:none;color:#64748b;cursor:pointer;font-size:16px;padding:2px 6px;line-height:1;">✕</button>
+      </div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
+        <div style="font-size:10px;color:#546e7a;">Local preview only. No X, Telegram, or website account is contacted.</div>
+        <iframe id="autoLaunchPreviewFrame" sandbox="" title="Sim landing preview" style="width:100%;height:280px;border:1px solid #1a2338;border-radius:8px;background:#080b12;"></iframe>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" data-fn="copyAutoLaunchHtml" style="font-size:10px;font-weight:800;padding:4px 10px;border-radius:6px;cursor:pointer;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.35);color:#00d4ff;">Copy HTML</button>
+          <button type="button" data-fn="openAutoLaunchPreview" style="font-size:10px;font-weight:800;padding:4px 10px;border-radius:6px;cursor:pointer;background:#111827;border:1px solid #1a2338;color:#cfd8dc;">Open Preview</button>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span style="font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#78909c;">Draft X post</span>
+            <button type="button" data-fn="copyAutoLaunchText" data-arg="autoLaunchXPost" style="font-size:10px;font-weight:800;padding:2px 8px;border-radius:6px;cursor:pointer;background:none;border:1px solid #1a2338;color:#00d4ff;">Copy</button>
+          </div>
+          <textarea id="autoLaunchXPost" readonly rows="5" style="width:100%;resize:vertical;background:#090d17;color:#cfd8dc;border:1px solid #1a2338;border-radius:8px;padding:8px;font-size:12px;font-family:'JetBrains Mono',monospace;"></textarea>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span style="font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#78909c;">Draft Telegram</span>
+            <button type="button" data-fn="copyAutoLaunchText" data-arg="autoLaunchTelegram" style="font-size:10px;font-weight:800;padding:2px 8px;border-radius:6px;cursor:pointer;background:none;border:1px solid #1a2338;color:#00d4ff;">Copy</button>
+          </div>
+          <textarea id="autoLaunchTelegram" readonly rows="8" style="width:100%;resize:vertical;background:#090d17;color:#cfd8dc;border:1px solid #1a2338;border-radius:8px;padding:8px;font-size:12px;font-family:'JetBrains Mono',monospace;"></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Social & Token Inspect Modal -->
   <div id="socialInspectModal" style="display:none;position:fixed;inset:0;background:rgba(5,7,15,0.85);backdrop-filter:blur(6px);z-index:9999;align-items:center;justify-content:center;padding:16px;">
     <div style="background:#0d1120;border:1px solid #233554;border-radius:12px;width:100%;max-width:440px;box-shadow:0 25px 50px -12px rgba(0,0,0,0.7);overflow:hidden;">
