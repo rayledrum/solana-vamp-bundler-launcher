@@ -1,0 +1,175 @@
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_TTL_MS = 3 * 60 * 60 * 1000;
+const DEFAULT_FILE = path.join(__dirname, '..', '..', 'data', 'research', 'meta-brief.json');
+const INACTIVE = {
+  active: false,
+  expired: false,
+  note: 'No active meta brief (using local detector)',
+  theme: null,
+  rationale: null,
+  expiresAt: null,
+  queued: 0,
+  launched: 0,
+  concepts: []
+};
+
+function parseTime(value) {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+}
+
+function cleanLine(value, max) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function conceptId(row, symbol) {
+  const raw = String(row && row.id || symbol || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+  return raw || symbol.toLowerCase();
+}
+
+function normalizeBrief(input, now = Date.now()) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, reason: 'meta brief must be an object' };
+  }
+  const updatedAt = parseTime(input.updatedAt) || now;
+  const explicitExpiry = parseTime(input.expiresAt);
+  const expiresAt = explicitExpiry == null ? updatedAt + DEFAULT_TTL_MS : explicitExpiry;
+  const theme = cleanLine(input.theme, 40);
+  if (!theme) return { ok: false, reason: 'meta brief theme is required' };
+  const concepts = [];
+  const rows = Array.isArray(input.concepts) ? input.concepts.slice(0, 12) : [];
+  rows.forEach((row) => {
+    if (!row || typeof row !== 'object') return;
+    const name = cleanLine(row.name, 32);
+    const symbol = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+    if (!name || symbol.length < 2) return;
+    const status = row.status === 'launched' ? 'launched' : 'queued';
+    concepts.push({
+      id: conceptId(row, symbol),
+      name,
+      symbol,
+      description: cleanLine(row.description, 180),
+      status,
+      launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : null,
+      mint: status === 'launched' && row.mint ? String(row.mint) : null
+    });
+  });
+  return {
+    ok: true,
+    brief: {
+      updatedAt: new Date(updatedAt).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+      theme,
+      rationale: cleanLine(input.rationale, 180),
+      concepts
+    }
+  };
+}
+
+function briefActive(brief, now = Date.now()) {
+  if (!brief || !brief.theme) return false;
+  const expires = parseTime(brief.expiresAt);
+  return Number.isFinite(expires) && expires > now;
+}
+
+function briefSummary(brief, now = Date.now()) {
+  if (!brief || !brief.theme) return { ...INACTIVE, concepts: [] };
+  const concepts = Array.isArray(brief.concepts) ? brief.concepts : [];
+  const queued = concepts.filter(row => row.status !== 'launched');
+  const launched = concepts.filter(row => row.status === 'launched');
+  if (!briefActive(brief, now)) {
+    return {
+      ...INACTIVE,
+      expired: true,
+      theme: brief.theme,
+      rationale: brief.rationale || null,
+      expiresAt: brief.expiresAt || null,
+      concepts: concepts.map(publicConcept)
+    };
+  }
+  return {
+    active: true,
+    expired: false,
+    note: null,
+    theme: brief.theme,
+    rationale: brief.rationale || null,
+    expiresAt: brief.expiresAt,
+    queued: queued.length,
+    launched: launched.length,
+    concepts: concepts.map(publicConcept)
+  };
+}
+
+function publicConcept(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    symbol: row.symbol,
+    status: row.status === 'launched' ? 'launched' : 'queued',
+    mint: row.mint || null
+  };
+}
+
+function nextQueuedConcept(brief, { symbols = new Set(), names = new Set() } = {}) {
+  const rows = brief && Array.isArray(brief.concepts) ? brief.concepts : [];
+  for (const row of rows) {
+    if (!row || row.status === 'launched') continue;
+    if (symbols.has(String(row.symbol || '').toUpperCase())) continue;
+    if (names.has(String(row.name || '').toLowerCase())) continue;
+    return row;
+  }
+  return null;
+}
+
+function markConceptLaunched(brief, id, { mint, at }) {
+  const key = String(id || '');
+  const concepts = (brief.concepts || []).map((row) => {
+    if (row.id !== key && row.symbol !== key) return row;
+    return {
+      ...row,
+      status: 'launched',
+      launchedAt: new Date(at).toISOString(),
+      mint: mint || null
+    };
+  });
+  return { ...brief, concepts };
+}
+
+function readBrief(file) {
+  try {
+    if (!file || !fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function writeBrief(file, brief) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(brief, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function clearBrief(file) {
+  try {
+    if (file && fs.existsSync(file)) fs.unlinkSync(file);
+  } catch (err) { /* already gone */ }
+}
+
+module.exports = {
+  DEFAULT_TTL_MS,
+  DEFAULT_FILE,
+  INACTIVE,
+  normalizeBrief,
+  briefActive,
+  briefSummary,
+  nextQueuedConcept,
+  markConceptLaunched,
+  readBrief,
+  writeBrief,
+  clearBrief
+};

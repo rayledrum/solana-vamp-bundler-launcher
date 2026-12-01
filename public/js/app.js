@@ -2601,6 +2601,7 @@ function paintAutoLaunch(data) {
     toggle.style.borderColor = data.running ? 'rgba(240,76,94,0.45)' : 'rgba(0,196,140,0.4)';
     toggle.style.background = data.running ? 'rgba(240,76,94,0.12)' : 'rgba(0,196,140,0.14)';
   }
+  paintMetaBrief(data.metaBrief);
   const list = document.getElementById('autoLaunchList');
   if (!list) return;
   list.replaceChildren();
@@ -2718,6 +2719,41 @@ async function clearCollectorLogs() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not clear collector logs');
     paintCollector(data);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function paintMetaBrief(brief) {
+  const summary = document.getElementById('metaBriefSummary');
+  const list = document.getElementById('metaBriefList');
+  if (!summary || !list) return;
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (value) => String(value == null ? '' : value);
+  if (!brief || brief.active !== true) {
+    summary.textContent = 'No active meta brief (using local detector)';
+    list.innerHTML = '';
+    return;
+  }
+  const until = brief.expiresAt ? `until ${esc(brief.expiresAt)}` : 'no expiry';
+  summary.innerHTML = `${esc(brief.theme || 'Meta')} · ${esc(String(brief.queued || 0))} queued · ${esc(String(brief.launched || 0))} launched · ${until}`;
+  const queued = (brief.concepts || []).filter(row => row.status !== 'launched');
+  list.innerHTML = queued.length
+    ? queued.map(row => `<div>${esc(row.name || '')} (${esc(row.symbol || '')})</div>`).join('')
+    : `<div>${esc('Queue empty.')}</div>`;
+}
+
+async function clearMetaBrief() {
+  try {
+    const res = await apiFetch('/api/auto-launch/meta-brief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not clear the meta brief');
+    paintMetaBrief(data.metaBrief);
+    showToast('Meta brief cleared', 'info');
+    loadAutoLaunchStatus();
   } catch (err) {
     showToast(err.message, 'error');
   }
