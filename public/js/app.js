@@ -1578,6 +1578,30 @@ function applySpendInputCaps() {
   document.querySelectorAll('input[id^="subBuyInput-"]').forEach(input => {
     input.max = cap;
   });
+  ['manualBuySolInput', 'matrixBuyAmountInput'].forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.removeAttribute('max');
+  });
+}
+
+function readManualSol(inputId) {
+  const input = document.getElementById(inputId);
+  const value = input ? Number(input.value) : NaN;
+  if (!Number.isFinite(value) || value <= 0) {
+    showToast('Buy size must be a number greater than 0', 'warning');
+    return null;
+  }
+  return value;
+}
+
+function readManualSellPct(inputId) {
+  const input = document.getElementById(inputId);
+  const value = input ? Number(input.value) : NaN;
+  if (!Number.isFinite(value) || value <= 0 || value > 100) {
+    showToast('Sell percent must be greater than 0 and at most 100', 'warning');
+    return null;
+  }
+  return value;
 }
 
 async function loadStatus() {
@@ -1737,7 +1761,8 @@ async function executeManualBuy() {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
 
-  const solAmount = parseFloat(document.getElementById('manualBuySolInput').value || '0.1');
+  const solAmount = readManualSol('manualBuySolInput');
+  if (solAmount == null) return;
   const targetMode = document.getElementById('manualBuyTargetSelect').value;
   const walletAddresses = getTargetAddresses(targetMode);
 
@@ -1773,7 +1798,8 @@ async function executeManualSell() {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
 
-  const pct = parseFloat(document.getElementById('manualSellPctInput').value || '50');
+  const pct = readManualSellPct('manualSellPctInput');
+  if (pct == null) return;
   const targetMode = document.getElementById('manualSellTargetSelect').value;
   const walletAddresses = getTargetAddresses(targetMode);
 
@@ -1957,7 +1983,8 @@ async function executeMatrixBuy() {
   if (walletAddresses.length === 0) {
     return showToast('No wallets selected for buy order', 'warning');
   }
-  const solAmount = parseFloat(document.getElementById('matrixBuyAmountInput')?.value || '0.1');
+  const solAmount = readManualSol('matrixBuyAmountInput');
+  if (solAmount == null) return;
   const btn = document.getElementById('btnMatrixBuy');
   if (btn) {
     btn.disabled = true;
@@ -2023,7 +2050,8 @@ async function executeMatrixSell() {
   if (walletAddresses.length === 0) {
     return showToast('No wallets selected for sell order', 'warning');
   }
-  const pct = parseInt(document.getElementById('matrixSellPctInput')?.value || '50', 10);
+  const pct = readManualSellPct('matrixSellPctInput');
+  if (pct == null) return;
   const btn = document.getElementById('btnMatrixSell');
   if (btn) {
     btn.disabled = true;

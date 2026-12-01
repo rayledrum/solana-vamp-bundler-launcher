@@ -12,6 +12,7 @@ const {
 } = require('./tokenAccounts');
 const WebSocket = require('ws');
 const {
+  requireManualSolAmount,
   requireSolTradeAmount,
   requireSellPct,
   requireBumperInterval,
@@ -881,10 +882,16 @@ class TradingEngine {
     this.sessionSpentSol = Math.max(0, (Number(this.sessionSpentSol) || 0) - Math.max(0, Number(sol) || 0));
   }
 
-  async executeBuy({ solAmount, walletAddresses = [] }) {
+  spendableSol(address) {
+    const balance = this.walletSol(address);
+    if (balance == null || !Number.isFinite(balance)) return null;
+    return balance - knownTradeFeeSol(config.PRIORITY_FEE_SOL);
+  }
+
+  async executeBuy({ solAmount, walletAddresses = [], manual = false } = {}) {
     const mint = this.activeToken;
     if (!mint) throw new ValidationError('No active token is currently selected');
-    let amountPerWallet = requireSolTradeAmount(solAmount);
+    let amountPerWallet = manual ? requireManualSolAmount(solAmount) : requireSolTradeAmount(solAmount);
     if (typeof this.safetyBlock === 'function') {
       const blocked = await this.safetyBlock(mint);
       if (blocked) throw new ValidationError(blocked);
@@ -899,6 +906,9 @@ class TradingEngine {
       amountPerWallet = gated.amount;
     }
     const targets = walletAddresses.length ? this.knownTargets(walletAddresses) : (isSim ? this.fundedSimWallets() : this.knownTargets([]));
+    if (!isSim && targets.some(addr => this.walletSol(addr) == null)) {
+      try { await walletManager.readLiveSolMap(); } catch (err) { /* the spend check reports an unavailable balance */ }
+    }
 
     const results = [];
     let totalBoughtTokens = 0;
@@ -913,12 +923,24 @@ class TradingEngine {
         results.push({ address: addr, solSpent: 0, tokensBought: 0, status: 'Error: unknown wallet' });
         continue;
       }
-      try {
-        this.reserveSession(amountPerWallet);
-      } catch (err) {
+      const spendable = this.spendableSol(addr);
+      if (spendable == null || amountPerWallet > spendable + 1e-9) {
         failures += 1;
-        results.push({ address: addr, solSpent: 0, tokensBought: 0, status: 'Error: ' + err.message });
+        const held = this.walletSol(addr);
+        const status = spendable == null
+          ? 'Error: SOL balance is unavailable'
+          : `Error: Insufficient SOL: wallet holds ${held} SOL, which is not enough for ${amountPerWallet} SOL plus the fee reserve`;
+        results.push({ address: addr, solSpent: 0, tokensBought: 0, status });
         continue;
+      }
+      if (!manual) {
+        try {
+          this.reserveSession(amountPerWallet);
+        } catch (err) {
+          failures += 1;
+          results.push({ address: addr, solSpent: 0, tokensBought: 0, status: 'Error: ' + err.message });
+          continue;
+        }
       }
 
       if (isSim) {

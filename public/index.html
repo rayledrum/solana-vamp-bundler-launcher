@@ -391,7 +391,7 @@
             <div style="margin-bottom:8px;">
               <label style="display:block;font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#78909c;margin-bottom:4px;">SOL Per Wallet</label>
               <div style="position:relative;">
-                <input id="manualBuySolInput" type="number" step="0.05" min="0.01" value="0.1" class="input-field font-mono" style="color:#00c48c;font-weight:800;padding-right:38px;">
+                <input id="manualBuySolInput" type="number" step="any" min="0" value="0.1" class="input-field font-mono" style="color:#00c48c;font-weight:800;padding-right:38px;">
                 <span style="position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:11px;color:#546e7a;font-weight:700;font-family:monospace;">SOL</span>
               </div>
             </div>
@@ -508,7 +508,7 @@
                 <button type="button" data-fn="setMatrixBuyAmount" data-arg="0.25" class="btn-quick-buy" style="padding:2px 5px;font-size:10px;">+0.25</button>
                 <button type="button" data-fn="setMatrixBuyAmount" data-arg="0.5"  class="btn-quick-buy" style="padding:2px 5px;font-size:10px;">+0.5</button>
                 <div style="position:relative;width:85px;">
-                  <input id="matrixBuyAmountInput" type="number" step="0.05" min="0.01" value="0.1" class="input-field font-mono" style="font-size:11px;padding:3px 22px 3px 6px;height:25px;">
+                  <input id="matrixBuyAmountInput" type="number" step="any" min="0" value="0.1" class="input-field font-mono" style="font-size:11px;padding:3px 22px 3px 6px;height:25px;">
                   <span style="position:absolute;right:5px;top:50%;transform:translateY(-50%);font-size:9px;color:#546e7a;font-family:monospace;pointer-events:none;">SOL</span>
                 </div>
                 <button id="btnMatrixBuy" data-fn="executeMatrixBuy" class="btn-buy-green" style="padding:4px 9px;font-size:10.5px;font-weight:800;border-radius:6px;display:flex;align-items:center;gap:3px;cursor:pointer;">

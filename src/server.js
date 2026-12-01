@@ -37,6 +37,7 @@ const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanne
 const {
   parseStrictBoolean,
   requirePositive,
+  requireManualSolAmount,
   requireSolTradeAmount,
   requireSellPct,
   requirePublicKey,
@@ -991,11 +992,11 @@ app.post('/api/trading/track', (req, res) => {
 
 app.post('/api/trading/buy', withMutationLock(async (req, res) => {
   if (refusePublicRpcLive(res)) return;
-  const solAmount = requireSolTradeAmount(req.body && req.body.solAmount);
+  const solAmount = requireManualSolAmount(req.body && req.body.solAmount);
   const walletAddresses = Array.isArray(req.body && req.body.walletAddresses)
     ? req.body.walletAddresses.map(address => requirePublicKey(address, 'Wallet'))
     : [];
-  const result = await tradingEngine.executeBuy({ solAmount, walletAddresses });
+  const result = await tradingEngine.executeBuy({ solAmount, walletAddresses, manual: true });
   res.status(result.success ? 200 : 502).json(result);
 }));
 
