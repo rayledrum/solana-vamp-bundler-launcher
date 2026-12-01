@@ -16,7 +16,7 @@ const { applySimulationChange, ignoredModeMessage } = require('./simulationMode'
 const { LiveAccountFeed } = require('./liveFeed');
 const { CurveFeed } = require('./curveFeed');
 const { resolveMintTokenProgram, readMintSupply } = require('./tokenAccounts');
-const { readPumpGlobal } = require('./bondingCurve');
+const { readPumpGlobal, spotPrice } = require('./bondingCurve');
 const { PumpSwapFeed } = require('./pumpSwap');
 const { marketCapFromFeed } = require('../public/js/chartScale');
 const { safetyChecks } = require('./safetyChecks');
@@ -627,7 +627,14 @@ app.post('/api/launch/execute', withMutationLock(async (req, res) => {
   }
 
   tradingEngine.setActiveToken(launchResult.mint, initialHoldings);
-  safetyChecks.noteOwnLaunch(launchResult.mint);
+  const curveSol = Number(launchResult.curveSol);
+  safetyChecks.noteOwnLaunch(launchResult.mint, launchResult.simulation ? {
+    simulated: true,
+    curveSol: Number.isFinite(curveSol) ? curveSol : 0,
+    priceSol: spotPrice(Number.isFinite(curveSol) ? curveSol : 0),
+    symbol: tokenSymbol,
+    name: tokenName
+  } : null);
   broadcast({ type: 'LAUNCH_SUCCESS', payload: launchResult });
   res.json({ success: true, ...launchResult });
 }));
@@ -728,8 +735,12 @@ app.post('/api/research/exit-ladder', (req, res) => {
 
 app.get('/api/research/origin/:mint', async (req, res) => {
   try {
+    const mint = requireMint(req.params.mint);
+    if (safetyChecks.isSimLaunch(mint)) {
+      return res.json({ success: true, origin: { status: 'na', reason: 'Simulated launch — not on-chain' } });
+    }
     const { originLookup } = require('./research/origin');
-    const origin = await originLookup.get(req.params.mint);
+    const origin = await originLookup.get(mint);
     res.json({ success: true, origin });
   } catch (err) {
     sendError(res, err);
@@ -738,7 +749,16 @@ app.get('/api/research/origin/:mint', async (req, res) => {
 
 app.get('/api/research/farm-ride/:mint', (req, res) => {
   try {
-    res.json({ success: true, ...tradingEngine.reviewFarmRide(req.params.mint, {}) });
+    const mint = requireMint(req.params.mint);
+    if (safetyChecks.isSimLaunch(mint)) {
+      return res.json({
+        success: true,
+        enabled: false,
+        simulation: true,
+        decision: { eligible: false, reasons: ['Simulated launch — not on-chain'] }
+      });
+    }
+    res.json({ success: true, ...tradingEngine.reviewFarmRide(mint, {}) });
   } catch (err) {
     sendError(res, err);
   }
@@ -842,6 +862,9 @@ app.get('/api/chart/candles', async (req, res) => {
   try {
     const mint = requireMint(req.query.mint);
     const tf = String(req.query.tf || '1m');
+    if (safetyChecks.isSimLaunch(mint)) {
+      return res.json({ success: true, ...safetyChecks.simLaunchChart(mint, tf) });
+    }
     const data = await pumpfun.getChartCandles(mint, tf);
     const supply = await readMintSupply(walletManager.connection, mint);
     data.supplyUi = supply.ui;
