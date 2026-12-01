@@ -139,6 +139,11 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   loadStatus();
   refreshResearch();
+  loadAutoLaunchStatus();
+  setInterval(() => {
+    if (document.hidden) return;
+    loadAutoLaunchStatus();
+  }, 5000);
   loadMasterWallet();
   loadSubWallets();
   restoreLaunchPrefs();
@@ -269,6 +274,7 @@ function handleWsMessage(msg) {
       loadSubWallets();
       loadLiveStats();
       switchTab('trading');
+      if (msg.payload.autoLaunch) loadAutoLaunchStatus();
       break;
 
     case 'LAUNCH_FAILED':
@@ -2509,6 +2515,193 @@ async function toggleSafetyAuto(checked) {
   } catch (err) {
     showToast('Safety setting failed: ' + err.message, 'error');
   }
+}
+
+function autoLaunchField(id) {
+  const el = document.getElementById(id);
+  return el ? el.value : '';
+}
+
+function setAutoLaunchField(id, value) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el) return;
+  const next = value == null ? '' : String(value);
+  if (el.value !== next) el.value = next;
+}
+
+function autoLaunchConfigBody() {
+  return {
+    source: autoLaunchField('autoLaunchSource') || 'both',
+    launchMode: autoLaunchField('autoLaunchLaunchMode') || 'jito',
+    cooldownMinutes: Number(autoLaunchField('autoLaunchCooldown')),
+    maxLaunchesPerDay: Number(autoLaunchField('autoLaunchMaxDay')),
+    checkIntervalSeconds: Number(autoLaunchField('autoLaunchInterval')),
+    minMetaScore: Number(autoLaunchField('autoLaunchMetaScore')),
+    devBuySol: Number(autoLaunchField('autoLaunchDevSol')),
+    subWalletCount: Number(autoLaunchField('autoLaunchSubCount')),
+    subWalletBuySol: Number(autoLaunchField('autoLaunchSubSol')),
+    minMcap: Number(autoLaunchField('autoLaunchMinMcap')),
+    minLiquidity: Number(autoLaunchField('autoLaunchMinLiq')),
+    minVolume: Number(autoLaunchField('autoLaunchMinVol'))
+  };
+}
+
+function paintAutoLaunch(data) {
+  const statusEl = document.getElementById('autoLaunchStatus');
+  if (!statusEl || !data) return;
+  const sim = data.simulation !== false && data.mode !== 'live';
+  const modeEl = document.getElementById('autoLaunchMode');
+  if (modeEl) {
+    modeEl.textContent = sim ? 'SIM' : 'LIVE';
+    modeEl.style.color = sim ? '#00c48c' : '#fbbf24';
+    modeEl.style.borderColor = sim ? 'rgba(0,196,140,0.35)' : 'rgba(251,191,36,0.45)';
+  }
+  statusEl.textContent = data.status || (data.running ? 'Running' : 'Stopped');
+  statusEl.style.color = !sim ? '#fbbf24' : (data.running ? '#00c48c' : '#cbd5e1');
+  const decisionEl = document.getElementById('autoLaunchDecision');
+  const decision = data.lastDecision;
+  if (decisionEl) {
+    if (!decision) decisionEl.textContent = '';
+    else {
+      const who = decision.name ? `${decision.name} (${decision.symbol || '—'}) · ${decision.source || 'auto'}` : '';
+      const reason = decision.reason && decision.reason !== data.status ? decision.reason : '';
+      decisionEl.textContent = [who, reason].filter(Boolean).join(' — ');
+    }
+  }
+  const metaEl = document.getElementById('autoLaunchMeta');
+  if (metaEl) {
+    const remain = Number(data.cooldownRemainingSec) || 0;
+    const remainText = remain >= 60 ? `${Math.ceil(remain / 60)}m` : `${remain}s`;
+    metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
+  }
+  const cfg = data.config || {};
+  setAutoLaunchField('autoLaunchSource', cfg.source || 'both');
+  setAutoLaunchField('autoLaunchLaunchMode', cfg.launchMode || 'jito');
+  setAutoLaunchField('autoLaunchCooldown', cfg.cooldownMinutes);
+  setAutoLaunchField('autoLaunchMaxDay', cfg.maxLaunchesPerDay);
+  setAutoLaunchField('autoLaunchInterval', cfg.checkIntervalSeconds);
+  setAutoLaunchField('autoLaunchMetaScore', cfg.minMetaScore);
+  setAutoLaunchField('autoLaunchDevSol', cfg.devBuySol);
+  setAutoLaunchField('autoLaunchSubCount', cfg.subWalletCount);
+  setAutoLaunchField('autoLaunchSubSol', cfg.subWalletBuySol);
+  setAutoLaunchField('autoLaunchMinMcap', cfg.minMcap);
+  setAutoLaunchField('autoLaunchMinLiq', cfg.minLiquidity);
+  setAutoLaunchField('autoLaunchMinVol', cfg.minVolume);
+  const toggle = document.getElementById('autoLaunchToggle');
+  if (toggle) {
+    toggle.dataset.running = data.running ? '1' : '0';
+    toggle.textContent = data.running ? 'Stop' : 'Start';
+    toggle.style.color = data.running ? '#fda4af' : '#00c48c';
+    toggle.style.borderColor = data.running ? 'rgba(240,76,94,0.45)' : 'rgba(0,196,140,0.4)';
+    toggle.style.background = data.running ? 'rgba(240,76,94,0.12)' : 'rgba(0,196,140,0.14)';
+  }
+  const list = document.getElementById('autoLaunchList');
+  if (!list) return;
+  list.replaceChildren();
+  const rows = Array.isArray(data.launches) ? data.launches : [];
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.style.fontSize = '10.5px';
+    empty.style.color = '#546e7a';
+    empty.textContent = 'No auto-launches yet.';
+    list.appendChild(empty);
+    return;
+  }
+  const ladderOn = data.exitLadder && data.exitLadder.enabled === true;
+  rows.forEach(row => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.fn = 'trackAutoMint';
+    button.dataset.arg = row.mint;
+    button.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:10.5px;padding:4px 8px;border-radius:6px;cursor:pointer;background:#090d17;border:1px solid #1a2338;color:#cfd8dc;';
+    const label = document.createElement('span');
+    label.textContent = `${row.symbol || row.name || 'coin'} · ${(row.source || '').toUpperCase()} · ${String(row.mint || '').slice(0, 4)}`;
+    const badge = document.createElement('span');
+    const armed = row.exitLadderArmed === true && ladderOn;
+    badge.textContent = armed ? 'exit ladder armed' : 'exit ladder off';
+    badge.style.cssText = armed
+      ? 'font-size:9px;font-weight:800;color:#00c48c;border:1px solid rgba(0,196,140,0.4);border-radius:4px;padding:0 4px;'
+      : 'font-size:9px;font-weight:800;color:#94a3b8;border:1px solid #1a2338;border-radius:4px;padding:0 4px;';
+    button.appendChild(label);
+    button.appendChild(badge);
+    list.appendChild(button);
+  });
+}
+
+async function loadAutoLaunchStatus() {
+  if (!document.getElementById('autoLaunchStatus')) return;
+  try {
+    const res = await apiFetch('/api/auto-launch/status');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    paintAutoLaunch(data);
+  } catch (err) { /* the next poll retries */ }
+}
+
+async function saveAutoLaunchConfig() {
+  try {
+    const res = await apiFetch('/api/auto-launch/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(autoLaunchConfigBody())
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Auto-launch config was rejected');
+    paintAutoLaunch(data);
+    return true;
+  } catch (err) {
+    showToast(err.message, 'error');
+    return false;
+  }
+}
+
+async function autoLaunchToggle() {
+  const toggle = document.getElementById('autoLaunchToggle');
+  const running = toggle && toggle.dataset.running === '1';
+  const saved = await saveAutoLaunchConfig();
+  if (!saved) return;
+  try {
+    const res = await apiFetch(running ? '/api/auto-launch/stop' : '/api/auto-launch/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Auto-launch toggle failed');
+    paintAutoLaunch(data);
+    const note = !data.running ? 'Auto-launch stopped' : (data.simulation ? 'Auto-launch running in simulation' : data.status);
+    showToast(note, 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function autoLaunchOnce() {
+  const saved = await saveAutoLaunchConfig();
+  if (!saved) return;
+  try {
+    const res = await apiFetch('/api/auto-launch/run-once', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Auto-launch cycle failed');
+    paintAutoLaunch(data);
+    const result = data.result || {};
+    showToast(result.reason || result.status || 'Cycle finished', result.launched ? 'success' : 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function trackAutoMint(mint) {
+  if (!mint) return;
+  const nav = document.getElementById('navTrackCaInput');
+  if (nav) nav.value = mint;
+  const chart = document.getElementById('chartManualCaInput');
+  if (chart) chart.value = mint;
+  await setTrackedTokenFromNav();
 }
 
 async function refreshResearch() {
