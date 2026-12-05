@@ -8,7 +8,7 @@ process.env.WALLETS_FILE = path.join(os.tmpdir(), `sim-launch-${process.pid}.jso
 const walletManager = require('../src/walletManager');
 const bundler = require('../src/bundler');
 const config = require('../src/config');
-const { requireLaunchAmounts, ValidationError } = require('../src/validation');
+const { requireLaunchAmounts } = require('../src/validation');
 const { preflightOutcome, clampedJitterBuy } = require('../public/js/bundleForm');
 
 function quietRpc() {
@@ -25,61 +25,36 @@ function fundSim() {
 }
 
 describe('sim-mode launch and preflight', { concurrency: false }, () => {
-  test('live launch caps stay at 0.1 per buy and 0.5 per launch', () => {
+  test('manual launch amounts are uncapped in sim and live and still reject a bad tip', () => {
     assert.equal(config.MAX_SOL_PER_TRADE, 0.1);
     assert.equal(config.MAX_SOL_PER_SESSION, 0.5);
-    assert.ok(config.SIM_MAX_SOL_PER_TRADE > config.MAX_SOL_PER_TRADE);
-    assert.ok(config.SIM_MAX_SOL_PER_SESSION >= config.SIM_MAX_SOL_PER_TRADE);
 
     const live = requireLaunchAmounts({
-      devSolBuy: 0.1,
-      subWalletBuys: [0.1],
+      devSolBuy: 1.5,
+      subWalletBuys: [0.4, 0.4],
       jitoTipSol: 0.005,
       simulation: false
     });
     assert.equal(live.simulation, false);
-    assert.equal(live.devSolBuy, 0.1);
+    assert.equal(live.devSolBuy, 1.5);
+    assert.equal(live.tradedSol, 2.3);
 
-    assert.throws(() => requireLaunchAmounts({
-      devSolBuy: 0.2,
-      subWalletBuys: [0.05],
-      jitoTipSol: 0.005,
-      simulation: false
-    }), /SOL amount exceeds the maximum of 0\.1/);
-
-    assert.throws(() => requireLaunchAmounts({
-      devSolBuy: 0.1,
-      subWalletBuys: [0.1, 0.1, 0.1, 0.1, 0.1],
-      jitoTipSol: 0.005,
-      simulation: false
-    }), /session cap of 0\.5/);
-
-    assert.throws(() => requireLaunchAmounts({
-      devSolBuy: 0.05,
-      subWalletBuys: [0.13],
-      jitoTipSol: 0.005,
-      simulation: false
-    }), /Sub-wallet buy #1 exceeds the maximum of 0\.1/);
-  });
-
-  test('simulation accepts a practice buy above 0.1 and still caps the Jito tip', () => {
     const sim = requireLaunchAmounts({
-      devSolBuy: 0.5,
-      subWalletBuys: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+      devSolBuy: config.SIM_MAX_SOL_PER_TRADE + 1,
+      subWalletBuys: [1, 1, 1],
       jitoTipSol: 0.005,
       simulation: true
     });
     assert.equal(sim.simulation, true);
-    assert.equal(sim.devSolBuy, 0.5);
-    assert.equal(sim.tradedSol, 1.7);
-    assert.equal(sim.jitoTipSol, 0.005);
+    assert.equal(sim.devSolBuy, config.SIM_MAX_SOL_PER_TRADE + 1);
+    assert.ok(sim.tradedSol > config.MAX_SOL_PER_SESSION);
 
     assert.throws(() => requireLaunchAmounts({
-      devSolBuy: config.SIM_MAX_SOL_PER_TRADE + 0.01,
+      devSolBuy: 0,
       subWalletBuys: [],
       jitoTipSol: 0.001,
-      simulation: true
-    }), ValidationError);
+      simulation: false
+    }), /greater than 0/);
 
     assert.throws(() => requireLaunchAmounts({
       devSolBuy: 0.2,
@@ -175,7 +150,7 @@ describe('sim-mode launch and preflight', { concurrency: false }, () => {
     }
   });
 
-  test('a sim bundle above the live 0.1 cap launches, and live mode still rejects it', async () => {
+  test('a sim bundle above the old 0.1 cap launches, and live mode still refuses an unaffordable buy', async () => {
     fundSim();
     const lines = [];
     const original = console.log;
@@ -208,15 +183,16 @@ describe('sim-mode launch and preflight', { concurrency: false }, () => {
       assert.equal(standard.devBuy.sol, 0.25);
 
       walletManager.setSimulationMode(false);
+      walletManager.invalidateLiveBalances();
       await assert.rejects(
         () => bundler.launchBundle({
           tokenName: 'Live',
           tokenSymbol: 'LIVE',
-          devSolBuy: 0.2,
-          subWalletBuys: [0.05],
+          devSolBuy: 1.2,
+          subWalletBuys: [0.4],
           jitoTipSol: 0.002
         }),
-        /SOL amount exceeds the maximum of 0\.1/
+        /Preflight failed/
       );
     } finally {
       console.log = original;

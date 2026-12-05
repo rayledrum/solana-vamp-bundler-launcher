@@ -188,6 +188,7 @@
         <!-- Right: Mode toggle + balance -->
         <div style="display:flex;align-items:center;gap:10px;">
           <span id="liveModeBadge" role="status" aria-live="polite" style="display:none;align-items:center;padding:3px 8px;font-size:10px;font-weight:900;letter-spacing:0.08em;border-radius:6px;"></span>
+          <div id="liveReadiness" title="Live readiness" style="max-width:180px;font-size:9px;font-weight:800;letter-spacing:0.03em;line-height:1.3;color:#94a3b8;font-family:'JetBrains Mono',monospace;">Checking live readiness…</div>
           <!-- Simulation / Live toggle -->
           <div style="display:flex;align-items:center;background:#0d1120;padding:3px;border-radius:8px;border:1px solid #1a2338;">
             <button id="modeSimBtn" type="button" data-fn="toggleSimulation" data-arg="true" aria-pressed="true"
@@ -683,13 +684,13 @@
               <input id="autoLaunchMetaScore" type="number" min="0" step="0.1" value="3" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
             </label>
             <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Dev SOL
-              <input id="autoLaunchDevSol" type="number" min="0.000001" step="0.01" value="0.05" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
+              <input id="autoLaunchDevSol" type="number" min="0.000001" max="2" step="0.01" value="0.05" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
             </label>
             <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Subs
               <input id="autoLaunchSubCount" type="number" min="0" max="12" step="1" value="2" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
             </label>
             <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Sub SOL
-              <input id="autoLaunchSubSol" type="number" min="0" step="0.01" value="0.02" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
+              <input id="autoLaunchSubSol" type="number" min="0" max="2" step="0.01" value="0.02" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:72px;font-size:11px;padding:4px 6px;">
             </label>
             <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Min mcap
               <input id="autoLaunchMinMcap" type="number" min="0" step="1000" value="10000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:88px;font-size:11px;padding:4px 6px;">
@@ -701,6 +702,7 @@
               <input id="autoLaunchMinVol" type="number" min="0" step="1000" value="8000" data-fn="saveAutoLaunchConfig" data-evt="change" class="input-field font-mono" style="width:80px;font-size:11px;padding:4px 6px;">
             </label>
           </div>
+          <div id="autoLaunchSpendHint" style="margin-top:6px;font-size:10px;color:#78909c;">Dev buy up to 2 SOL, each sub up to 2 SOL, 5 SOL total per auto-launch.</div>
           <div id="metaBriefRow" style="margin-top:8px;padding-top:8px;border-top:1px solid #1a2338;">
             <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
               <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;color:#78909c;">Meta Brief Queue</span>
@@ -863,7 +865,7 @@
                 <label style="font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#78909c;">Master Dev Buy (SOL)</label>
                 <span id="devBuyTokensEst" style="font-size:10.5px;font-family:monospace;color:#00d4ff;">~32,258,000 tokens (3.2%)</span>
               </div>
-              <input id="devSolBuy" type="number" step="0.01" min="0" max="0.1" value="0.05" data-fn="bundleMetrics" data-evt="input" class="input-field font-mono" style="font-size:15px;font-weight:800;">
+              <input id="devSolBuy" type="number" step="0.01" min="0" value="0.05" data-fn="bundleMetrics" data-evt="input" class="input-field font-mono" style="font-size:15px;font-weight:800;">
             </div>
 
             <div style="margin-bottom:12px;">

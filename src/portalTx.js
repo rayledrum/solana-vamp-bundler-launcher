@@ -76,39 +76,104 @@ async function fetchBundleVersionedTxs(bodies) {
   return encoded.map(decodePortalTransaction);
 }
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Confirm from signature status. The portal transaction already carries its
+// blockhash, so pairing that hash with a newer lastValidBlockHeight reports a
+// false expiry when the height check and the signature disagree.
 async function sendAndConfirmVersioned(connection, tx) {
-  const latest = await connection.getLatestBlockhash('confirmed');
   const signature = await connection.sendRawTransaction(tx.serialize(), {
     skipPreflight: false,
     preflightCommitment: 'confirmed',
     maxRetries: 3
   });
-  let confirmation;
-  try {
-    confirmation = await Promise.race([
-      connection.confirmTransaction({
-        signature,
-        blockhash: tx.message.recentBlockhash,
-        lastValidBlockHeight: latest.lastValidBlockHeight
-      }, 'confirmed'),
-      new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`Confirmation timed out for ${signature}`)), 60000);
-      })
-    ]);
-  } catch (err) {
-    throw new Error(`Transaction ${signature} was not confirmed: ${err.message}`);
+  const deadline = Date.now() + 60000;
+  let lastError = 'timed out';
+  while (Date.now() < deadline) {
+    try {
+      const status = await connection.getSignatureStatuses([signature]);
+      const row = status && status.value ? status.value[0] : null;
+      if (row) {
+        if (row.err) {
+          throw new Error(`Transaction ${signature} failed on-chain: ${JSON.stringify(row.err)}`);
+        }
+        const confirmation = row.confirmationStatus;
+        if (confirmation === 'confirmed' || confirmation === 'finalized') return signature;
+        if (confirmation !== 'processed' && (row.confirmations == null || row.confirmations >= 1)) {
+          return signature;
+        }
+      }
+    } catch (err) {
+      if (err && /failed on-chain/.test(String(err.message))) throw err;
+      lastError = err && err.message ? err.message : 'status read failed';
+    }
+    await sleep(1500);
   }
-  if (confirmation && confirmation.value && confirmation.value.err) {
-    throw new Error(`Transaction ${signature} failed on-chain: ${JSON.stringify(confirmation.value.err)}`);
-  }
-  return signature;
+  throw new Error(`Transaction ${signature} was not confirmed: ${lastError}`);
 }
 
 const JITO_MIN_TIP_LAMPORTS = 1000;
 
+let jitoPoster = null;
+const bundleEndpoints = new Map();
+
+function setJitoPoster(fn) {
+  jitoPoster = typeof fn === 'function' ? fn : null;
+}
+
+function jitoUrls() {
+  const primary = String(config.JITO_BLOCK_ENGINE_URL || '').trim();
+  const extras = Array.isArray(config.JITO_ENDPOINTS) ? config.JITO_ENDPOINTS : [];
+  const urls = [];
+  for (const candidate of [primary, ...extras]) {
+    const url = String(candidate || '').trim();
+    if (url && !urls.includes(url)) urls.push(url);
+  }
+  return urls;
+}
+
 function jitoEndpoint(kind) {
-  if (kind === 'send' || kind === 'inflight' || kind === 'status') return config.JITO_BLOCK_ENGINE_URL;
-  throw new Error(`Unknown Jito endpoint ${kind}`);
+  if (kind !== 'send' && kind !== 'inflight' && kind !== 'status') {
+    throw new Error(`Unknown Jito endpoint ${kind}`);
+  }
+  const urls = jitoUrls();
+  if (!urls.length) throw new Error('Jito block engine URL is not configured');
+  return urls[0];
+}
+
+function retryableJito(err) {
+  const status = Number(err && err.statusCode);
+  if (status === 429 || status >= 500) return true;
+  const msg = String(err && err.message || '').toLowerCase();
+  return /timeout|timed out|econn|enotfound|eai_again|socket|network|fetch failed/.test(msg);
+}
+
+async function postJito(url, method, params) {
+  const body = { jsonrpc: '2.0', id: 1, method, params };
+  const response = jitoPoster
+    ? await jitoPoster(url, body)
+    : await axios.post(url, body, {
+      timeout: config.HTTP_TIMEOUT_MS,
+      headers: { 'Content-Type': 'application/json' },
+      validateStatus: () => true
+    });
+  const status = response && response.status;
+  const data = response && response.data;
+  if (status !== 200) {
+    const err = new Error(`Jito ${method} HTTP ${status}: ${portalErrorText(data)}`);
+    err.statusCode = status;
+    throw err;
+  }
+  if (data && data.error) {
+    const detail = JSON.stringify(data.error).slice(0, 800);
+    console.error(`[Jito] ${method} error: ${detail}`);
+    const err = new Error(`Jito ${method} error: ${detail}`);
+    err.statusCode = 200;
+    throw err;
+  }
+  return data || {};
 }
 
 function tipLamports(sol) {
@@ -143,51 +208,54 @@ function bundleBlockhash(encodedTxs) {
   return first;
 }
 
-async function jitoRpc(kind, method, params) {
-  const response = await axios.post(jitoEndpoint(kind), {
-    jsonrpc: '2.0',
-    id: 1,
-    method,
-    params
-  }, {
-    timeout: config.HTTP_TIMEOUT_MS,
-    headers: { 'Content-Type': 'application/json' },
-    validateStatus: () => true
-  });
-  if (response.status !== 200) {
-    throw new Error(`Jito ${method} HTTP ${response.status}: ${portalErrorText(response.data)}`);
-  }
-  if (response.data && response.data.error) {
-    const body = JSON.stringify(response.data.error).slice(0, 800);
-    console.error(`[Jito] ${method} error: ${body}`);
-    throw new Error(`Jito ${method} error: ${body}`);
-  }
-  return response.data || {};
+async function jitoRpc(kind, method, params, url) {
+  return postJito(url || jitoEndpoint(kind), method, params);
+}
+
+// Read-only block-engine call. Never sendBundle.
+async function jitoRead(method, params) {
+  const endpoint = jitoEndpoint('status');
+  const data = await postJito(endpoint, method, params || []);
+  return { endpoint, data };
 }
 
 async function sendBundle(base64Transactions) {
   if (!Array.isArray(base64Transactions) || base64Transactions.length < 1 || base64Transactions.length > config.JITO_MAX_TXS) {
     throw new Error(`Jito accepts at most ${config.JITO_MAX_TXS} transactions per bundle`);
   }
-  const data = await jitoRpc('send', 'sendBundle', [base64Transactions, { encoding: 'base64' }]);
-  if (!data.result || typeof data.result !== 'string') {
-    throw new Error('Jito sendBundle did not return a bundle id');
+  const urls = jitoUrls();
+  if (!urls.length) throw new Error('Jito block engine URL is not configured');
+  let lastErr = null;
+  for (let i = 0; i < urls.length; i += 1) {
+    try {
+      const data = await postJito(urls[i], 'sendBundle', [base64Transactions, { encoding: 'base64' }]);
+      if (!data.result || typeof data.result !== 'string') {
+        throw new Error('Jito sendBundle did not return a bundle id');
+      }
+      bundleEndpoints.set(data.result, urls[i]);
+      return data.result;
+    } catch (err) {
+      lastErr = err;
+      if (i === urls.length - 1 || !retryableJito(err)) throw err;
+      console.error('[Jito] endpoint failed, trying the next region');
+    }
   }
-  return data.result;
+  throw lastErr || new Error('Jito sendBundle failed');
 }
 
 async function pollBundleUntilSettled(bundleId) {
+  const url = bundleEndpoints.get(bundleId) || jitoEndpoint('status');
   const deadline = Date.now() + config.BUNDLE_POLL_TIMEOUT_MS;
   let last = 'Pending';
   while (Date.now() < deadline) {
-    const inflight = await jitoRpc('inflight', 'getInflightBundleStatuses', [[bundleId]]);
+    const inflight = await jitoRpc('inflight', 'getInflightBundleStatuses', [[bundleId]], url);
     const row = inflight.result && inflight.result.value ? inflight.result.value[0] : null;
     const status = row && row.status ? row.status : 'Pending';
     last = status;
     if (status === 'Failed' || status === 'Invalid') {
       let details = null;
       try {
-        const landed = await jitoRpc('status', 'getBundleStatuses', [[bundleId]]);
+        const landed = await jitoRpc('status', 'getBundleStatuses', [[bundleId]], url);
         details = landed.result && landed.result.value ? landed.result.value[0] : null;
       } catch (err) {
         details = { lookupError: err.message };
@@ -198,14 +266,14 @@ async function pollBundleUntilSettled(bundleId) {
     if (status === 'Landed') {
       let details = null;
       try {
-        const landed = await jitoRpc('status', 'getBundleStatuses', [[bundleId]]);
+        const landed = await jitoRpc('status', 'getBundleStatuses', [[bundleId]], url);
         details = landed.result && landed.result.value ? landed.result.value[0] : null;
       } catch (err) {
         details = { lookupError: err.message };
       }
       return { landed: true, status: 'Landed', inflight: row, details };
     }
-    await new Promise(resolve => setTimeout(resolve, config.BUNDLE_POLL_INTERVAL_MS));
+    await sleep(config.BUNDLE_POLL_INTERVAL_MS);
   }
   return { landed: false, status: 'Timeout', last };
 }
@@ -218,6 +286,8 @@ module.exports = {
   sendBundle,
   pollBundleUntilSettled,
   jitoEndpoint,
+  jitoRead,
+  setJitoPoster,
   tipLamports,
   bundleBlockhash,
   JITO_MIN_TIP_LAMPORTS

@@ -13,6 +13,7 @@ const tradingEngine = require('./tradingEngine');
 const { createAuthMiddleware, loadOrCreateApiToken, tokenAccepted } = require('./auth');
 const { fetchHttpsImage, sendConceptImage, readConceptImage } = require('./safeImage');
 const { applySimulationChange, ignoredModeMessage } = require('./simulationMode');
+const { assessLiveReadiness } = require('./liveReadiness');
 const { LiveAccountFeed } = require('./liveFeed');
 const { CurveFeed } = require('./curveFeed');
 const { readOnlyFeedsForMint, accountFeedEnabled } = require('./chartFeedMode');
@@ -494,6 +495,15 @@ app.get('/api/status', async (req, res) => {
   }
 });
 
+app.get('/api/live/readiness', async (req, res) => {
+  try {
+    const report = await assessLiveReadiness();
+    res.json(report);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
 app.post('/api/settings/simulation', (req, res) => {
   try {
     const enabled = parseStrictBoolean(req.body && req.body.enabled);
@@ -595,7 +605,7 @@ app.post('/api/wallets/sub/generate', async (req, res) => {
 });
 
 app.post('/api/wallets/disperse', withMutationLock(async (req, res) => {
-  const totalSol = requirePositive(req.body && req.body.totalSol, 'Total SOL', config.MAX_SOL_PER_SESSION);
+  const totalSol = requirePositive(req.body && req.body.totalSol, 'Total SOL');
   const randomize = parseStrictBoolean(req.body && req.body.randomize) === true;
   const deviationPct = req.body && req.body.deviationPct !== undefined ? Number(req.body.deviationPct) : 20;
   if (!Number.isFinite(deviationPct) || deviationPct < 0 || deviationPct > 100) {
@@ -677,7 +687,15 @@ app.post('/api/launch/preflight', async (req, res) => {
       mode,
       simulation: walletManager.simulationMode
     });
-    const check = await bundler.preflightCheck(amounts);
+    const delayRaw = req.body && req.body.subWalletDelaySec;
+    let subWalletDelaySec = 0;
+    if (delayRaw !== undefined && delayRaw !== null && delayRaw !== '') {
+      subWalletDelaySec = Number(delayRaw);
+      if (!Number.isFinite(subWalletDelaySec) || subWalletDelaySec < 0 || subWalletDelaySec > 10) {
+        throw new ValidationError('subWalletDelaySec must be between 0 and 10');
+      }
+    }
+    const check = await bundler.preflightCheck({ ...amounts, subWalletDelaySec });
     res.json({ success: true, ...check });
   } catch (err) {
     sendError(res, err);

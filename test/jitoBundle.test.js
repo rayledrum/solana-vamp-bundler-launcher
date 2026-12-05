@@ -12,7 +12,7 @@ const {
 process.env.WALLETS_FILE = path.join(os.tmpdir(), `jito-bundle-${process.pid}.json`);
 const config = require('../src/config');
 const bundler = require('../src/bundler');
-const { bundleBlockhash, tipLamports, jitoEndpoint, JITO_MIN_TIP_LAMPORTS } = require('../src/portalTx');
+const { bundleBlockhash, tipLamports, jitoEndpoint, sendBundle, pollBundleUntilSettled, setJitoPoster, JITO_MIN_TIP_LAMPORTS } = require('../src/portalTx');
 
 function versionedTransfer(payer, blockhash) {
   const message = new TransactionMessage({
@@ -48,4 +48,37 @@ test('the tip transaction reuses the user transaction blockhash and an official 
   assert.equal(jitoEndpoint('send'), jitoEndpoint('inflight'));
   assert.equal(jitoEndpoint('send'), jitoEndpoint('status'));
   assert.match(jitoEndpoint('send'), /\/bundles$/);
+});
+
+test('a failed Jito region is skipped and status is read from the region that accepted the bundle', async () => {
+  const calls = [];
+  setJitoPoster(async (url, body) => {
+    const host = new URL(url).host;
+    calls.push({ host, method: body.method });
+    if (body.method === 'sendBundle' && host === 'mainnet.block-engine.jito.wtf') {
+      const err = new Error('Jito sendBundle HTTP 503: down');
+      err.statusCode = 503;
+      throw err;
+    }
+    if (body.method === 'sendBundle') {
+      return { status: 200, data: { result: 'bundle-region-1' } };
+    }
+    if (body.method === 'getInflightBundleStatuses') {
+      return { status: 200, data: { result: { value: [{ status: 'Landed' }] } } };
+    }
+    return { status: 200, data: { result: { value: [{ slot: 9 }] } } };
+  });
+  try {
+    const bundleId = await sendBundle(['aGVsbG8=']);
+    assert.equal(bundleId, 'bundle-region-1');
+    const settled = await pollBundleUntilSettled(bundleId);
+    assert.equal(settled.landed, true);
+    assert.equal(calls[0].method, 'sendBundle');
+    assert.equal(calls[0].host, 'mainnet.block-engine.jito.wtf');
+    assert.equal(calls[1].host, 'amsterdam.mainnet.block-engine.jito.wtf');
+    assert.ok(calls.slice(2).every(call => call.host === 'amsterdam.mainnet.block-engine.jito.wtf'));
+    assert.ok(calls.every(call => call.method !== 'sendTransaction'));
+  } finally {
+    setJitoPoster(null);
+  }
 });

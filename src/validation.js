@@ -55,19 +55,6 @@ function requireSolTradeAmount(value, options = {}) {
   return requirePositive(value, 'SOL amount', config.MAX_SOL_PER_TRADE);
 }
 
-function launchCeilings(simulation) {
-  if (simulation === true) {
-    return {
-      perTrade: config.SIM_MAX_SOL_PER_TRADE,
-      perSession: config.SIM_MAX_SOL_PER_SESSION
-    };
-  }
-  return {
-    perTrade: config.MAX_SOL_PER_TRADE,
-    perSession: config.MAX_SOL_PER_SESSION
-  };
-}
-
 function requireJitoTip(value, { optional = false } = {}) {
   if ((value === undefined || value === null || value === '') && optional) {
     return config.DEFAULT_JITO_TIP;
@@ -115,20 +102,16 @@ function optionalNonNegative(value, name, max) {
 
 function requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, mode, priorityFeeSol, simulation = false }) {
   const sim = simulation === true;
-  const ceilings = launchCeilings(sim);
-  const dev = requirePositive(devSolBuy, 'SOL amount', ceilings.perTrade);
+  const dev = requirePositive(devSolBuy, 'SOL amount');
   if (!Array.isArray(subWalletBuys)) throw new ValidationError('subWalletBuys must be an array');
   if (subWalletBuys.length > 24) throw new ValidationError('At most 24 sub-wallet buys are allowed');
-  const subs = subWalletBuys.map((amount, index) => optionalNonNegative(amount, `Sub-wallet buy #${index + 1}`, ceilings.perTrade));
+  const subs = subWalletBuys.map((amount, index) => optionalNonNegative(amount, `Sub-wallet buy #${index + 1}`));
   const standard = mode === 'standard';
   const tip = standard ? 0 : requireJitoTip(jitoTipSol, { optional: jitoTipSol === undefined });
   const priority = standard
     ? requirePriorityFee(priorityFeeSol === undefined ? config.PRIORITY_FEE_SOL : priorityFeeSol)
     : config.PRIORITY_FEE_SOL;
   const traded = dev + subs.reduce((sum, amount) => sum + amount, 0);
-  if (traded > ceilings.perSession) {
-    throw new ValidationError(`Launch spend ${traded} SOL exceeds the session cap of ${ceilings.perSession} SOL`);
-  }
   return {
     devSolBuy: dev,
     subWalletBuys: subs,
@@ -138,6 +121,19 @@ function requireLaunchAmounts({ devSolBuy, subWalletBuys, jitoTipSol, mode, prio
     mode: standard ? 'standard' : 'bundle',
     simulation: sim
   };
+}
+
+// One Jito tip transaction is added to every chunk. A delayed launch puts the
+// create in its own chunk, then packs the sub-wallet buys.
+function bundleTipCount(userCount, options = {}) {
+  const room = config.JITO_MAX_TXS - 1;
+  if (options.delayedSubs === true) {
+    const subs = Math.max(0, Math.floor(Number(options.subBuyCount) || 0));
+    return 1 + (subs > 0 ? Math.ceil(subs / room) : 0);
+  }
+  const count = Math.floor(Number(userCount) || 0);
+  if (count < 1) return 0;
+  return Math.ceil(count / room);
 }
 
 function requireSlippage(value) {
@@ -181,13 +177,13 @@ module.exports = {
   requirePositive,
   requireManualSolAmount,
   requireSolTradeAmount,
-  launchCeilings,
   requireJitoTip,
   requireSellPct,
   requireBumperInterval,
   requirePublicKey,
   requireMint,
   requireLaunchAmounts,
+  bundleTipCount,
   requireSlippage,
   requirePriorityFee,
   planBundleChunks

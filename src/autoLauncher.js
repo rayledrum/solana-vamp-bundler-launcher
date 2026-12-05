@@ -77,17 +77,17 @@ function normalizeConfig(input = {}) {
     input.subWalletBuySol == null ? DEFAULT_CONFIG.subWalletBuySol : input.subWalletBuySol,
     'subWalletBuySol',
     subWalletCount > 0 ? 0.000001 : 0,
-    config.SIM_MAX_SOL_PER_TRADE
+    config.AUTO_LAUNCH_MAX_SUB_SOL
   );
   const devBuySol = finiteIn(
     input.devBuySol == null ? DEFAULT_CONFIG.devBuySol : input.devBuySol,
     'devBuySol',
     0.000001,
-    config.SIM_MAX_SOL_PER_TRADE
+    config.AUTO_LAUNCH_MAX_DEV_SOL
   );
   const traded = devBuySol + (subWalletCount * subWalletBuySol);
-  if (traded > config.SIM_MAX_SOL_PER_SESSION) {
-    throw new ValidationError(`Launch spend ${traded} SOL exceeds the sim session cap of ${config.SIM_MAX_SOL_PER_SESSION} SOL`);
+  if (traded > config.AUTO_LAUNCH_MAX_TOTAL_SOL + 1e-9) {
+    throw new ValidationError(`Launch spend ${traded} SOL exceeds the auto-launch total cap of ${config.AUTO_LAUNCH_MAX_TOTAL_SOL} SOL`);
   }
   return {
     source: sourceRaw,
@@ -536,6 +536,11 @@ function createAutoLauncher(deps = {}) {
       mode: sim ? 'sim' : 'live',
       status,
       config: { ...state.config },
+      spendLimits: {
+        maxDevSol: config.AUTO_LAUNCH_MAX_DEV_SOL,
+        maxSubSol: config.AUTO_LAUNCH_MAX_SUB_SOL,
+        maxTotalSol: config.AUTO_LAUNCH_MAX_TOTAL_SOL
+      },
       todayCount,
       maxLaunchesPerDay: state.config.maxLaunchesPerDay,
       cooldownRemainingMs: remain,
