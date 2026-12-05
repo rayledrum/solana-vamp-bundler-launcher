@@ -1602,25 +1602,44 @@ function paintSidebarRpc(rpc) {
   }
 }
 
-function activeTradeCap() {
-  const limits = state.spendLimits || {};
-  const sim = state.simulationMode !== false;
-  const cap = sim ? Number(limits.simMaxSolPerTrade) : Number(limits.maxSolPerTrade);
-  if (Number.isFinite(cap) && cap > 0) return cap;
-  return sim ? 15 : 0.1;
-}
-
 function applySpendInputCaps() {
-  const cap = String(activeTradeCap());
   const dev = document.getElementById('devSolBuy');
-  if (dev) dev.max = cap;
+  if (dev) dev.removeAttribute('max');
   document.querySelectorAll('input[id^="subBuyInput-"]').forEach(input => {
-    input.max = cap;
+    input.removeAttribute('max');
   });
   ['manualBuySolInput', 'matrixBuyAmountInput'].forEach(id => {
     const input = document.getElementById(id);
     if (input) input.removeAttribute('max');
   });
+}
+
+function paintLiveReadiness(data) {
+  const el = document.getElementById('liveReadiness');
+  if (!el || !data) return;
+  const provider = data.rpc && data.rpc.reachable ? (data.rpc.provider || 'RPC') : 'RPC down';
+  const jito = data.jito && data.jito.configured ? (data.jito.reachable ? 'Jito ok' : 'Jito down') : 'Jito missing';
+  const ready = data.ready === true;
+  el.textContent = ready ? `Live ready · ${provider}` : `Not ready · ${provider} · ${jito}`;
+  el.style.color = ready ? '#86efac' : '#fda4af';
+  const blockers = Array.isArray(data.blockers) ? data.blockers : [];
+  el.title = blockers.length
+    ? blockers.join('\n')
+    : 'Live readiness: no blockers. This check does not send a transaction.';
+}
+
+async function loadLiveReadiness() {
+  try {
+    const res = await apiFetch('/api/live/readiness');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      paintLiveReadiness({ ready: false, rpc: { reachable: false }, jito: {}, blockers: [data.error || 'Live readiness failed'] });
+      return;
+    }
+    paintLiveReadiness(data);
+  } catch (err) {
+    paintLiveReadiness({ ready: false, rpc: { reachable: false }, jito: {}, blockers: [err.message] });
+  }
 }
 
 function readManualSol(inputId) {
@@ -1654,6 +1673,7 @@ async function loadStatus() {
     }
     if (data.limits && Number(data.limits.maxJitoTipSol) > 0) state.maxJitoTipSol = Number(data.limits.maxJitoTipSol);
     if (data.rpc) paintRpcStatus(data.rpc);
+    loadLiveReadiness();
     const rpcRes = await apiFetch('/api/rpc/status');
     if (rpcRes.ok) paintRpcStatus(await rpcRes.json());
   } catch (err) {
@@ -1679,6 +1699,7 @@ async function toggleSimulation(enable) {
       return;
     }
     noteSimulationMode(simulationModeFromUpdate(data));
+    loadLiveReadiness();
     loadMasterWallet();
     loadSubWallets();
     loadLiveStats();
@@ -2744,6 +2765,18 @@ function paintAutoLaunch(data) {
     const remainText = remain >= 60 ? `${Math.ceil(remain / 60)}m` : `${remain}s`;
     metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
   }
+  const limits = data.spendLimits || {};
+  const devMax = Number(limits.maxDevSol);
+  const subMax = Number(limits.maxSubSol);
+  const totalMax = Number(limits.maxTotalSol);
+  const devCapInput = document.getElementById('autoLaunchDevSol');
+  const subCapInput = document.getElementById('autoLaunchSubSol');
+  if (devCapInput && devMax > 0) devCapInput.max = String(devMax);
+  if (subCapInput && subMax > 0) subCapInput.max = String(subMax);
+  const spendHint = document.getElementById('autoLaunchSpendHint');
+  if (spendHint && devMax > 0 && subMax > 0 && totalMax > 0) {
+    spendHint.textContent = `Dev buy up to ${devMax} SOL, each sub up to ${subMax} SOL, ${totalMax} SOL total per auto-launch.`;
+  }
   const cfg = data.config || {};
   setAutoLaunchField('autoLaunchSource', cfg.source || 'both');
   setAutoLaunchField('autoLaunchLaunchMode', cfg.launchMode || 'jito');
@@ -3531,9 +3564,8 @@ function quickFillSubBuys(amount) {
 }
 
 function randomizeSubBuys() {
-  const cap = activeTradeCap();
   state.subWallets.forEach((wallet, idx) => {
-    const amount = clampedJitterBuy(Math.random, cap);
+    const amount = clampedJitterBuy(Math.random);
     const key = wallet.address || ('#' + idx);
     state.bundleForm = rememberField(state.bundleForm, { buyKey: key }, amount);
     const el = document.getElementById(`subBuyInput-${idx}`);
@@ -3833,7 +3865,6 @@ function renderSubWalletBuysInputs() {
     input.type = 'number';
     input.step = '0.01';
     input.min = '0';
-    input.max = String(activeTradeCap());
     input.id = `subBuyInput-${idx}`;
     input.dataset.fn = 'bundleMetrics';
     input.dataset.evt = 'input';

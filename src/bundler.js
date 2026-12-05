@@ -8,7 +8,8 @@ const config = require('./config');
 const { assertLiveTrading } = require('./rpc');
 const pumpfun = require('./pumpfun');
 const walletManager = require('./walletManager');
-const { ValidationError, planBundleChunks, requireLaunchAmounts } = require('./validation');
+const { ValidationError, planBundleChunks, requireLaunchAmounts, bundleTipCount } = require('./validation');
+const { assertSpendAllowed, isBlockedAddress, blockReason } = require('./walletBlocklist');
 const { createLaunchLock, signaturesOfEncoded, confirmLaunchOnChain } = require('./launchLanding');
 const {
   fetchBundleVersionedTxs,
@@ -29,6 +30,20 @@ function simOnlyGuard(simulationOnly) {
     throw error;
   }
   return isSim;
+}
+
+function assertLaunchWallets(subWalletBuys) {
+  if (!walletManager.masterWallet || !walletManager.masterWallet.publicKey) {
+    throw new ValidationError('No master wallet is loaded');
+  }
+  assertSpendAllowed(walletManager.masterWallet.publicKey.toBase58(), 'launch');
+  const buys = Array.isArray(subWalletBuys) ? subWalletBuys : [];
+  buys.forEach((amount, index) => {
+    if (!(Number(amount) > 0)) return;
+    const wallet = walletManager.subWallets[index];
+    if (!wallet || !wallet.publicKey) return;
+    assertSpendAllowed(wallet.publicKey.toBase58(), 'launch');
+  });
 }
 
 class BundlerService {
@@ -52,7 +67,7 @@ class BundlerService {
     return new PublicKey(choice);
   }
 
-  async preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol, priorityFeeSol = 0 } = {}) {
+  async preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol, priorityFeeSol = 0, subWalletDelaySec = 0 } = {}) {
     const devInfo = (await walletManager.getMasterInfo()) || {};
     const loaded = await walletManager.getSubWalletsInfo();
     const buys = Array.isArray(subWalletBuys) ? subWalletBuys : [];
@@ -62,7 +77,17 @@ class BundlerService {
     const devBuy = Number(devSolBuy);
     const tip = Number.isFinite(Number(jitoTipSol)) ? Number(jitoTipSol) : 0;
     const priority = Number.isFinite(Number(priorityFeeSol)) ? Number(priorityFeeSol) : 0;
-    const neededDevSol = (Number.isFinite(devBuy) ? devBuy : 0) + tip + priority + 0.04;
+    const positiveSubs = buys.filter(amount => Number(amount) > 0).length;
+    const tipCount = tip > 0
+      ? bundleTipCount(1 + positiveSubs, {
+        delayedSubs: Number(subWalletDelaySec) > 0,
+        subBuyCount: positiveSubs
+      })
+      : 0;
+    const neededDevSol = (Number.isFinite(devBuy) ? devBuy : 0) + (tip * tipCount) + priority + 0.04;
+    if (devInfo.address && isBlockedAddress(devInfo.address)) {
+      issues.push(blockReason(devInfo.address, 'launch'));
+    }
     const devBalance = Number(devInfo.balance);
     if (!Number.isFinite(devBalance)) {
       issues.push(`Master balance unavailable${devInfo.liveError ? `: ${devInfo.liveError}` : ''}`);
@@ -82,6 +107,9 @@ class BundlerService {
         return;
       }
       if (!wallet) return;
+      if (wallet.address && isBlockedAddress(wallet.address)) {
+        issues.push(`Sub-wallet #${i + 1}: ${blockReason(wallet.address, 'launch')}`);
+      }
       const balance = Number(wallet.solBalance);
       if (!Number.isFinite(balance)) {
         issues.push(`Sub-wallet #${i + 1} balance unavailable${wallet.liveError ? `: ${wallet.liveError}` : ''}`);
@@ -312,6 +340,7 @@ class BundlerService {
     devSolBuy = amounts.devSolBuy;
     subWalletBuys = amounts.subWalletBuys;
     priorityFeeSol = amounts.priorityFeeSol;
+    assertLaunchWallets(subWalletBuys);
     const check = await this.preflightCheck({
       devSolBuy,
       subWalletBuys,
@@ -447,8 +476,10 @@ class BundlerService {
     devSolBuy = amounts.devSolBuy;
     subWalletBuys = amounts.subWalletBuys;
     jitoTipSol = amounts.jitoTipSol;
+    assertLaunchWallets(subWalletBuys);
+    const delaySec = Math.max(0, Math.min(10, parseFloat(subWalletDelaySec || '0') || 0));
 
-    const check = await this.preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol });
+    const check = await this.preflightCheck({ devSolBuy, subWalletBuys, jitoTipSol, subWalletDelaySec: delaySec });
     if (!check.passed) {
       const error = new ValidationError(`Preflight failed: ${check.issues.join('; ')}`);
       error.issues = check.issues;
@@ -461,7 +492,6 @@ class BundlerService {
     const mintKeypair = Keypair.generate();
     const mintAddress = mintKeypair.publicKey.toBase58();
     if (!isSim) this.launchLock.setMint(mintAddress);
-    const delaySec = Math.max(0, Math.min(10, parseFloat(subWalletDelaySec || '0') || 0));
 
     console.log(`Jito tip: ${jitoTipSol} SOL`);
     console.log(`[Bundler] Preparing launch bundle for ${tokenSymbol} (${mintAddress}) | subWalletDelay: ${delaySec}s...`);

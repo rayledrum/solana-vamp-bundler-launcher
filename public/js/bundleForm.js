@@ -117,8 +117,8 @@
     };
   }
 
-  // Jitter is 0.05 ± 0.08, which peaks at 0.13. Clamp to the active cap so a
-  // live launch cannot submit a buy the 0.1 SOL guard will reject.
+  // Jitter is 0.05 ± 0.08, which peaks at 0.13. A caller can still pass a cap.
+  // Manual launch inputs do not.
   function clampedJitterBuy(random, cap) {
     const roll = typeof random === 'function' ? Number(random()) : Number(random);
     const unit = Number.isFinite(roll) ? Math.min(1, Math.max(0, roll)) : 0.5;

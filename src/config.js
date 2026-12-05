@@ -90,8 +90,13 @@ const config = {
     'https://tokyo.mainnet.block-engine.jito.wtf/api/v1/bundles'
   ],
   DEFAULT_JITO_TIP: num('DEFAULT_JITO_TIP', 0.003),
+  // Automation only. Manual launches and manual desk trades do not use these.
   MAX_SOL_PER_TRADE: num('MAX_SOL_PER_TRADE', 0.1),
   MAX_SOL_PER_SESSION: num('MAX_SOL_PER_SESSION', 0.5),
+  // Auto-launch only. Independent of MAX_SOL_PER_TRADE / MAX_SOL_PER_SESSION.
+  AUTO_LAUNCH_MAX_DEV_SOL: num('AUTO_LAUNCH_MAX_DEV_SOL', 2),
+  AUTO_LAUNCH_MAX_SUB_SOL: num('AUTO_LAUNCH_MAX_SUB_SOL', 2),
+  AUTO_LAUNCH_MAX_TOTAL_SOL: num('AUTO_LAUNCH_MAX_TOTAL_SOL', 5),
   MAX_JITO_TIP_SOL: num('MAX_JITO_TIP_SOL', 0.01),
   SLIPPAGE_PCT: num('SLIPPAGE_PCT', 10),
   PRIORITY_FEE_SOL: num('PRIORITY_FEE_SOL', 0.0001),
@@ -142,9 +147,8 @@ const config = {
   FARM_RIDE_MAX_HOLD_MS: num('FARM_RIDE_MAX_HOLD_MS', 30 * 60 * 1000)
 };
 
-// Practice ceilings. Live mode keeps MAX_SOL_PER_TRADE / MAX_SOL_PER_SESSION.
-// Simulation starts the master at 15 SOL, so a sim buy above the live 0.1 cap
-// is a paper trade, not a mainnet spend. Preflight still requires the sim balance.
+// Kept so older callers and the status payload still have a practice ceiling.
+// Manual launches do not read these. Auto-launch uses AUTO_LAUNCH_MAX_*.
 config.SIM_MAX_SOL_PER_TRADE = Math.max(15, config.MAX_SOL_PER_TRADE);
 config.SIM_MAX_SOL_PER_SESSION = Math.max(20, config.MAX_SOL_PER_SESSION, config.SIM_MAX_SOL_PER_TRADE);
 
@@ -171,6 +175,12 @@ if (config.NEAR_MIGRATION_PCT <= 0 || config.NEAR_MIGRATION_PCT > 100) {
 }
 if (config.FARM_RIDE_MAX_SOL <= 0 || config.FARM_RIDE_MAX_SOL > config.MAX_SOL_PER_TRADE) {
   throw new Error('FARM_RIDE_MAX_SOL must be positive and no greater than MAX_SOL_PER_TRADE');
+}
+if (config.AUTO_LAUNCH_MAX_DEV_SOL <= 0 || config.AUTO_LAUNCH_MAX_SUB_SOL <= 0 || config.AUTO_LAUNCH_MAX_TOTAL_SOL <= 0) {
+  throw new Error('AUTO_LAUNCH_MAX_DEV_SOL, AUTO_LAUNCH_MAX_SUB_SOL, and AUTO_LAUNCH_MAX_TOTAL_SOL must be positive');
+}
+if (config.AUTO_LAUNCH_MAX_DEV_SOL > config.AUTO_LAUNCH_MAX_TOTAL_SOL || config.AUTO_LAUNCH_MAX_SUB_SOL > config.AUTO_LAUNCH_MAX_TOTAL_SOL) {
+  throw new Error('AUTO_LAUNCH_MAX_DEV_SOL and AUTO_LAUNCH_MAX_SUB_SOL must not exceed AUTO_LAUNCH_MAX_TOTAL_SOL');
 }
 if (config.FARM_RIDE_STOP_PCT <= 0 || config.FARM_RIDE_STOP_PCT >= 100 || config.FARM_RIDE_KOL_WINDOW_MS <= 0 || config.FARM_RIDE_MAX_HOLD_MS <= 0) {
   throw new Error('Farm ride stop, KOL window, and max hold must be positive, and the stop must be under 100%');

@@ -2,6 +2,7 @@ const walletManager = require('./walletManager');
 const pumpfun = require('./pumpfun');
 const config = require('./config');
 const { assertLiveTrading } = require('./rpc');
+const { assertSpendAllowed } = require('./walletBlocklist');
 const {
   readOwnerTokenBalance,
   readMintTokenBalances,
@@ -1039,6 +1040,7 @@ class TradingEngine {
       amountPerWallet = gated.amount;
     }
     const targets = walletAddresses.length ? this.knownTargets(walletAddresses) : (isSim ? this.fundedSimWallets() : this.knownTargets([]));
+    for (const addr of targets) assertSpendAllowed(addr, 'trade');
     if (!isSim && targets.some(addr => this.walletSol(addr) == null)) {
       try { await walletManager.readLiveSolMap(); } catch (err) { /* the spend check reports an unavailable balance */ }
     }
@@ -1347,6 +1349,7 @@ class TradingEngine {
     const isSim = walletManager.simulationMode;
     if (!isSim) assertLiveTrading();
     const targets = this.knownTargets(walletAddresses);
+    for (const addr of targets) assertSpendAllowed(addr, 'trade');
 
     const results = [];
     let totalSoldTokens = 0;

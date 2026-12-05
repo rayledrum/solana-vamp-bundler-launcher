@@ -13,6 +13,7 @@ const bs58Raw = require('bs58');
 const bs58 = bs58Raw.default || bs58Raw;
 const config = require('./config');
 const { rpc } = require('./rpc');
+const { assertSpendAllowed } = require('./walletBlocklist');
 
 const DEFAULT_DATA_FILE = path.join(__dirname, '..', 'data', 'wallets.json');
 
@@ -394,6 +395,10 @@ class WalletManager {
   async disperseSol(totalSol, randomize = false, deviationPct = 20) {
     if (!this.masterWallet) throw new Error('No master wallet configured');
     if (this.subWallets.length === 0) throw new Error('No sub-wallets to fund');
+    assertSpendAllowed(this.masterWallet.publicKey.toBase58(), 'fund');
+    for (const wallet of this.subWallets) {
+      assertSpendAllowed(wallet.publicKey.toBase58(), 'fund');
+    }
 
     const count = this.subWallets.length;
     let allocations = [];
@@ -436,6 +441,21 @@ class WalletManager {
       };
     }
 
+    let masterBal;
+    try {
+      masterBal = await this.solBalanceOf(this.masterWallet);
+    } catch (err) {
+      const error = new Error(`Master balance unavailable: ${err.message}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const needed = totalSol + 0.01;
+    if (!(masterBal + 1e-9 >= needed)) {
+      const error = new Error(`Insufficient SOL. Master has ${masterBal.toFixed(3)} SOL, needs ${needed.toFixed(3)} SOL to disperse plus fees`);
+      error.statusCode = 400;
+      throw error;
+    }
+
     const tx = new Transaction();
     for (let i = 0; i < count; i++) {
       const target = this.subWallets[i].publicKey;
@@ -466,6 +486,10 @@ class WalletManager {
 
   async drainSol() {
     if (!this.masterWallet) throw new Error('No master wallet configured');
+    assertSpendAllowed(this.masterWallet.publicKey.toBase58(), 'fund');
+    for (const wallet of this.subWallets) {
+      assertSpendAllowed(wallet.publicKey.toBase58(), 'fund');
+    }
     const masterPubkey = this.masterWallet.publicKey;
 
     if (this.simulationMode) {
@@ -538,6 +562,10 @@ class WalletManager {
 
   async reclaimRentAndRewards(mintAddress = null) {
     if (!this.masterWallet) throw new Error('No master wallet configured');
+    assertSpendAllowed(this.masterWallet.publicKey.toBase58(), 'fund');
+    for (const wallet of this.subWallets) {
+      assertSpendAllowed(wallet.publicKey.toBase58(), 'fund');
+    }
     const isSim = this.simulationMode;
     const masterAddr = this.masterWallet.publicKey.toBase58();
     const allWallets = [this.masterWallet, ...this.subWallets];
