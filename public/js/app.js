@@ -125,6 +125,7 @@ function bindShellActions() {
     if (name === 'toggleSelectAll') return toggleSelectAllRows(el.checked);
     if (name === 'toggleSafetyAuto') return toggleSafetyAuto(el.checked);
     if (name === 'saveExitLadder') return saveExitLadder(el.checked);
+    if (name === 'saveLiveExit') return saveLiveExit(el.checked);
     if (name === 'saveFarmRide') return saveFarmRide(el.checked);
     if (name === 'refreshResearch') return refreshResearch();
     if (name === 'logoSelect') return handleLogoSelect(event);
@@ -171,10 +172,12 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStatus();
   refreshResearch();
   loadAutoLaunchStatus();
+  loadLiveExit();
   loadCollectorStatus();
   setInterval(() => {
     if (document.hidden) return;
     loadAutoLaunchStatus();
+    loadLiveExit();
     loadCollectorStatus();
     loadFarmRideScanner();
   }, 5000);
@@ -280,7 +283,16 @@ function handleWsMessage(msg) {
       loadSubWallets();
       loadLiveStats();
       loadAutoLaunchStatus();
+      loadLiveExit();
       break;
+
+    case 'LIVE_EXIT': {
+      const payload = msg.payload || {};
+      const sig = payload.signature ? ` https://solscan.io/tx/${payload.signature}` : '';
+      logTerminal(`[Live exit] ${payload.reason || payload.action || 'update'}${sig}`);
+      loadLiveExit();
+      break;
+    }
 
     case 'AUTO_LAUNCH': {
       const payload = msg.payload || {};
@@ -3053,7 +3065,9 @@ function autoLaunchCard(row, ladderOn) {
   const badge = document.createElement('span');
   const liveRow = row.simulation === false;
   const armed = !liveRow && row.exitLadderArmed === true && ladderOn;
-  badge.textContent = liveRow ? 'live position on manual desk' : (armed ? 'exit ladder armed' : 'exit ladder off');
+  badge.textContent = liveRow
+    ? (row.exitLadderArmed ? 'live exit ladder tracking' : 'live ladder off')
+    : (armed ? 'exit ladder armed' : 'exit ladder off');
   badge.style.color = liveRow ? '#fecdd3' : (armed ? '#00c48c' : '#94a3b8');
   meta.appendChild(badge);
   body.appendChild(meta);
@@ -3294,6 +3308,7 @@ async function autoLaunchArm() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not change live auto-launch arm');
     paintAutoLaunch(data);
+    loadLiveExit();
     const note = data.liveArmed ? 'LIVE auto-launch armed' : 'LIVE auto-launch disarmed';
     logTerminal(`[Auto-Launch] ${note}`);
     showToast(note, data.liveArmed ? 'warning' : 'info');
@@ -3457,6 +3472,146 @@ async function refreshResearch() {
     }
   } catch (err) {
     metaEl.textContent = 'Research unavailable.';
+  }
+}
+
+function ladderField(id) {
+  const el = document.getElementById(id);
+  return el ? el.value : '';
+}
+
+function setLadderField(id, value) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el || value == null) return;
+  const next = String(value);
+  if (el.value !== next) el.value = next;
+}
+
+function ladderSettingsBody() {
+  return {
+    milestones: [1, 2, 3].map(index => ({
+      mcapUsd: Number(ladderField(`ladderMcap${index}`)),
+      sellPct: Number(ladderField(`ladderSell${index}`))
+    })),
+    moonbagPct: Number(ladderField('ladderMoonbag')),
+    stallMinutes: Number(ladderField('ladderStall')),
+    stallAboveEntryPct: Number(ladderField('ladderStallAbove')),
+    maxCurvePct: Number(ladderField('ladderCurve')),
+    minSellGapSec: Number(ladderField('ladderGap'))
+  };
+}
+
+function paintLiveExit(data) {
+  if (!data) return;
+  const box = document.getElementById('liveExitEnabled');
+  if (box && document.activeElement !== box) box.checked = data.enabled === true;
+  const params = data.params || {};
+  const steps = Array.isArray(params.milestones) ? params.milestones : [];
+  [1, 2, 3].forEach((index) => {
+    const step = steps[index - 1];
+    if (!step) return;
+    setLadderField(`ladderMcap${index}`, step.mcapUsd);
+    setLadderField(`ladderSell${index}`, step.sellPct);
+  });
+  setLadderField('ladderMoonbag', params.moonbagPct);
+  setLadderField('ladderStall', params.stallMinutes);
+  setLadderField('ladderStallAbove', params.stallAboveEntryPct);
+  setLadderField('ladderCurve', params.maxCurvePct);
+  if (params.minSellGapMs != null) setLadderField('ladderGap', Math.round(Number(params.minSellGapMs) / 1000));
+  const list = document.getElementById('liveExitList');
+  if (!list) return;
+  const rows = Array.isArray(data.positions) ? data.positions : [];
+  list.textContent = '';
+  if (!rows.length) {
+    list.textContent = 'No live ladder positions.';
+    return;
+  }
+  const mode = data.live === true ? (data.enabled ? 'LIVE' : 'off') : 'paused in SIM';
+  rows.forEach(row => {
+    const line = document.createElement('div');
+    const multiple = row.multiple > 0 ? `${Number(row.multiple).toFixed(2)}x` : '—';
+    const name = row.symbol || row.name || (row.mint || '').slice(0, 6);
+    line.textContent = `${name} · ${mode} · next ${row.nextStep || '—'} · PnL ${multiple}`;
+    list.appendChild(line);
+    (row.history || []).slice(-2).forEach(entry => {
+      const note = document.createElement('div');
+      note.style.color = '#94a3b8';
+      const sig = entry.signature ? ` ${entry.signature.slice(0, 8)}…` : '';
+      note.textContent = `${entry.reason || entry.action || ''}${sig}`;
+      list.appendChild(note);
+    });
+  });
+}
+
+async function loadLiveExit() {
+  if (!document.getElementById('liveExitList') && !document.getElementById('liveExitEnabled')) return;
+  try {
+    const res = await apiFetch('/api/live-exit');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    paintLiveExit(data);
+  } catch (err) { /* the next poll retries */ }
+}
+
+async function saveLadderSettings() {
+  try {
+    const res = await apiFetch('/api/live-exit/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ladderSettingsBody())
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Ladder settings were rejected');
+    paintLiveExit(data);
+    showToast('Exit ladder settings saved for SIM and LIVE', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function saveLiveExit(enabled) {
+  try {
+    const res = await apiFetch('/api/live-exit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: Boolean(enabled) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not change the live exit ladder');
+    paintLiveExit(data);
+    const note = data.enabled ? 'Live exit ladder on' : 'Live exit ladder off. Open positions stay tracked.';
+    logTerminal(`[Live exit] ${note}`);
+    showToast(note, data.enabled ? 'warning' : 'info');
+  } catch (err) {
+    const box = document.getElementById('liveExitEnabled');
+    if (box) box.checked = !enabled;
+    logTerminal(`[Live exit] ${err.message}`);
+    showToast(err.message, 'error');
+  }
+}
+
+async function attachLiveExit() {
+  const mint = state.activeToken;
+  if (!mint) {
+    showToast('Load a coin before attaching the live exit ladder', 'warning');
+    return;
+  }
+  const accepted = window.confirm('Attach the live exit ladder to the active coin? It sells only while the desk is LIVE and the live ladder is on. Nothing is sold in simulation.');
+  if (!accepted) return;
+  try {
+    const res = await apiFetch('/api/live-exit/attach', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mint })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not attach the live exit ladder');
+    paintLiveExit(data);
+    logTerminal(`[Live exit] Attached ${mint}`);
+    showToast('Live exit ladder attached', 'info');
+  } catch (err) {
+    logTerminal(`[Live exit] ${err.message}`);
+    showToast(err.message, 'error');
   }
 }
 

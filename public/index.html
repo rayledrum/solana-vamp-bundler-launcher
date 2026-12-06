@@ -773,8 +773,53 @@
             <div id="researchSnipers" style="font-size:10.5px;color:#94a3b8;margin-top:4px;"></div>
             <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:10.5px;color:#cbd5e1;">
               <input id="exitLadderEnabled" type="checkbox" data-fn="saveExitLadder" data-evt="change">
-              Sim exit ladder (10k / 20k / 30k, moonbag, off in live)
+              Sim exit ladder (same steps as live, sells only in simulation)
             </label>
+            <div id="ladderSettings" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:flex-end;">
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Step 1 mcap
+                <input id="ladderMcap1" type="number" min="1" step="1000" value="10000" class="input-field font-mono" style="width:88px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Sell %
+                <input id="ladderSell1" type="number" min="0.1" max="100" step="1" value="25" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Step 2 mcap
+                <input id="ladderMcap2" type="number" min="1" step="1000" value="20000" class="input-field font-mono" style="width:88px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Sell %
+                <input id="ladderSell2" type="number" min="0.1" max="100" step="1" value="25" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Step 3 mcap
+                <input id="ladderMcap3" type="number" min="1" step="1000" value="30000" class="input-field font-mono" style="width:88px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Sell %
+                <input id="ladderSell3" type="number" min="0.1" max="100" step="1" value="25" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Moonbag %
+                <input id="ladderMoonbag" type="number" min="0" max="90" step="1" value="25" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Stall min
+                <input id="ladderStall" type="number" min="1" max="1440" step="1" value="20" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Stall above %
+                <input id="ladderStallAbove" type="number" min="0" max="500" step="1" value="0" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Max curve %
+                <input id="ladderCurve" type="number" min="0.1" max="100" step="0.1" value="5" class="input-field font-mono" style="width:64px;font-size:11px;padding:4px 6px;">
+              </label>
+              <label style="font-size:9px;color:#78909c;display:flex;flex-direction:column;gap:2px;">Gap s
+                <input id="ladderGap" type="number" min="0" max="600" step="1" value="60" class="input-field font-mono" style="width:56px;font-size:11px;padding:4px 6px;">
+              </label>
+              <button type="button" data-fn="saveLadderSettings" style="font-size:10px;font-weight:800;padding:4px 8px;border-radius:6px;cursor:pointer;background:#111827;border:1px solid #1a2338;color:#00d4ff;">Save ladder</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;">
+              <label style="display:flex;align-items:center;gap:6px;font-size:10.5px;color:#fecdd3;">
+                <input id="liveExitEnabled" type="checkbox" data-fn="saveLiveExit" data-evt="change">
+                Live exit ladder
+              </label>
+              <button type="button" id="attachLiveExit" data-fn="attachLiveExit" style="font-size:10px;font-weight:800;padding:3px 8px;border-radius:6px;cursor:pointer;background:#111827;border:1px solid #7f1d1d;color:#fecdd3;">Attach exit ladder</button>
+            </div>
+            <div id="liveExitHint" style="margin-top:4px;font-size:10px;color:#546e7a;">Off until you arm live auto-launch or turn this on. SIM pauses sells and keeps the bags. Disarming auto-launch does not drop open positions.</div>
+            <div id="liveExitList" style="margin-top:6px;font-size:10.5px;color:#e2e8f0;"></div>
             <div id="farmRideStatus" style="margin-top:6px;font-size:10.5px;color:#cbd5e1;">Farm ride: unknown</div>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px;">
               <label style="display:flex;align-items:center;gap:6px;font-size:10.5px;color:#cbd5e1;">

@@ -688,7 +688,26 @@ async function executeLiveLaunch(spec, deps) {
         progressPct: Number.isFinite(Number(result.bondingProgressPct)) ? Number(result.bondingProgressPct) : 0
       });
     }
-    const exit = liveExitNote(deps);
+    let exit = liveExitNote(deps);
+    if (typeof deps.attachLiveExit === 'function') {
+      try {
+        const attached = await Promise.resolve(deps.attachLiveExit({
+          mint: result.mint,
+          symbol: spec.symbol,
+          name: spec.name,
+          source: 'auto',
+          holdings
+        }));
+        if (attached && attached.attached) {
+          exit = {
+            armed: true,
+            reason: 'Live exit ladder is tracking this mint. It sells only while the desk is LIVE and the live ladder toggle is on.'
+          };
+        }
+      } catch (err) {
+        exit = { armed: false, reason: `Live exit ladder was not attached: ${err.message}` };
+      }
+    }
     if (typeof deps.broadcast === 'function') {
       deps.broadcast({
         type: 'LAUNCH_SUCCESS',
@@ -706,7 +725,7 @@ async function executeLiveLaunch(spec, deps) {
       source: spec.source,
       sourceMint: spec.sourceMint || null,
       theme: spec.theme || null,
-      exitLadderArmed: false,
+      exitLadderArmed: exit.armed === true,
       exitNote: exit.reason,
       solSpent: gates.spend.totalSol,
       curveSol: Number.isFinite(curveSol) ? curveSol : null,
@@ -1283,7 +1302,7 @@ function createAutoLauncher(deps = {}) {
       imageFile: spec.imageFile || null,
       fromBrief: spec.fromBrief === true,
       briefConceptId: spec.briefConceptId || null,
-      exitLadderArmed: false,
+      exitLadderArmed: out.exitLadderArmed === true,
       skips
     });
   }
@@ -1450,6 +1469,9 @@ function createAutoLauncher(deps = {}) {
       throw err;
     }
     state.liveArmed = true;
+    if (typeof deps.onLiveArm === 'function') {
+      try { deps.onLiveArm(); } catch (err) { /* arming the launch loop still succeeds */ }
+    }
     return snapshot();
   }
 

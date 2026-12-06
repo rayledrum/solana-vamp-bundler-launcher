@@ -12,6 +12,62 @@ const DEFAULT_LADDER = {
   minSellGapMs: 60_000
 };
 
+function ladderNumber(value, name, min, max) {
+  const parsed = typeof value === 'number' ? value : Number(String(value == null ? '' : value).trim());
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    const err = new Error(`${name} must be between ${min} and ${max}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return parsed;
+}
+
+// Shared by the sim ladder and the live ladder. `enabled` stays with the caller.
+function normalizeLadderSettings(input = {}, base = DEFAULT_LADDER) {
+  const source = { ...base, ...(input || {}) };
+  const rawSteps = Array.isArray(source.milestones) ? source.milestones : DEFAULT_LADDER.milestones;
+  const milestones = rawSteps.slice(0, 6).map((step, index) => ({
+    mcapUsd: ladderNumber(step && step.mcapUsd, `Ladder step ${index + 1} market cap`, 1, 1e12),
+    sellPct: ladderNumber(step && step.sellPct, `Ladder step ${index + 1} sell percent`, 0.1, 100)
+  }));
+  if (!milestones.length) {
+    const err = new Error('The exit ladder needs at least one step');
+    err.statusCode = 400;
+    throw err;
+  }
+  const gap = source.minSellGapSec != null
+    ? ladderNumber(source.minSellGapSec, 'Ladder sell gap', 0, 600) * 1000
+    : ladderNumber(source.minSellGapMs, 'Ladder sell gap', 0, 600000);
+  return {
+    milestones,
+    moonbagPct: ladderNumber(source.moonbagPct, 'Moonbag percent', 0, 90),
+    stallMinutes: ladderNumber(source.stallMinutes, 'Stall minutes', 1, 1440),
+    stallAboveEntryPct: ladderNumber(source.stallAboveEntryPct, 'Stall above entry percent', 0, 500),
+    maxCurvePct: ladderNumber(source.maxCurvePct, 'Max curve percent', 0.1, 100),
+    minSellGapMs: gap
+  };
+}
+
+function nextLadderStep(state, ladder) {
+  const book = state && typeof state === 'object' ? state : {};
+  const fired = book.fired && typeof book.fired === 'object' ? book.fired : {};
+  const steps = Array.isArray(ladder && ladder.milestones) ? ladder.milestones : [];
+  for (const step of steps) {
+    const key = step && step.mcapUsd != null ? `usd:${step.mcapUsd}` : '';
+    if (!key || fired[key]) continue;
+    return {
+      key,
+      mcapUsd: Number(step.mcapUsd),
+      sellPct: Number(step.sellPct),
+      label: `scale-out at ${step.mcapUsd} mcap (${step.sellPct}%)`
+    };
+  }
+  if (!book.stalled) {
+    return { key: 'stall', label: `stall stop after ${ladder && ladder.stallMinutes}m below entry` };
+  }
+  return { key: 'done', label: 'ladder complete' };
+}
+
 function freshState() {
   return {
     originalTokens: null,
@@ -104,4 +160,12 @@ function noteFill(state, plan, now) {
   return state;
 }
 
-module.exports = { DEFAULT_LADDER, freshState, clipTokens, planExit, noteFill };
+module.exports = {
+  DEFAULT_LADDER,
+  freshState,
+  clipTokens,
+  planExit,
+  noteFill,
+  normalizeLadderSettings,
+  nextLadderStep
+};

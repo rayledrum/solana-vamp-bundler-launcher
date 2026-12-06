@@ -26,6 +26,7 @@ const { createStore } = require('./research/store');
 const { loadMeta } = require('./research/meta');
 const { summarizeMetaWindow } = require('./research/metaSummary');
 const { freshState } = require('./research/exitLadder');
+const { createLiveExitLadder } = require('./liveExitLadder');
 const { ownLaunchSnipers } = require('./research/snipers');
 const {
   createAutoLauncher,
@@ -172,8 +173,13 @@ function autoLaunchExitStatus() {
   };
 }
 
+let liveExit = null;
+
 const autoLauncher = createAutoLauncher({
   isSimulation: () => walletManager.simulationMode === true,
+  onLiveArm: () => {
+    if (liveExit) liveExit.setEnabled(true);
+  },
   stateFile: path.join(__dirname, '..', 'data', 'auto-launch.json'),
   walletAddresses: autoLaunchWalletBook,
   readBalances: autoLaunchBalances,
@@ -229,6 +235,16 @@ const autoLauncher = createAutoLauncher({
     setActiveToken: (mint, holdings) => tradingEngine.setActiveToken(mint, holdings),
     noteCurve: (row) => tradingEngine.noteCurve(row),
     exitLadderStatus: autoLaunchExitStatus,
+    attachLiveExit: (input) => (liveExit ? liveExit.attach({
+      mint: input.mint,
+      symbol: input.symbol,
+      name: input.name,
+      source: 'auto',
+      wallets: (input.holdings || []).map(row => ({
+        address: row.address,
+        tokens: row.tokens
+      }))
+    }) : null),
     broadcast
   }),
   launchSim: (spec) => executeSimLaunch(spec, {
@@ -247,6 +263,66 @@ const autoLauncher = createAutoLauncher({
     broadcast
   })
 });
+
+function quoteFromTick(tick) {
+  const priceSol = Number(tick && tick.priceSol);
+  const marketCapSol = Number(tick && tick.marketCapSol);
+  let solUsd = Number(tick && tick.solUsd);
+  if (!(solUsd > 0)) solUsd = Number(pumpfun.solPriceUsd());
+  let mcapUsd = Number(tick && tick.mcapUsd);
+  if (!(mcapUsd > 0) && marketCapSol > 0 && solUsd > 0) mcapUsd = marketCapSol * solUsd;
+  return {
+    mcapUsd: mcapUsd > 0 ? mcapUsd : null,
+    liquiditySol: Number(tick && (tick.realSol || tick.liquiditySol)) || 0,
+    priceSol: priceSol > 0 ? priceSol : 0
+  };
+}
+
+liveExit = createLiveExitLadder({
+  file: path.join(__dirname, '..', 'data', 'live-exit-ladder.json'),
+  isLive: () => walletManager.simulationMode !== true,
+  ladderParams: () => tradingEngine.exitLadder,
+  applyParams: (settings) => tradingEngine.updateLadderSettings(settings),
+  holding: (address, mint) => tradingEngine.onChainTokenUi(address, mint),
+  sell: ({ mint, address, pct }) => tradingEngine.withWalletGate([address], 'sell', () => (
+    tradingEngine.executeSell({ pct, walletAddresses: [address], mint, fromLadder: true })
+  )),
+  onAction: (row) => {
+    const sig = row && row.signature ? ` https://solscan.io/tx/${row.signature}` : '';
+    const who = row && row.address ? ` ${String(row.address).slice(0, 4)}` : '';
+    console.log(`[LiveExit] ${row && row.reason ? row.reason : row.action}${who}${sig}`);
+    broadcast({
+      type: 'LIVE_EXIT',
+      payload: {
+        action: row.action,
+        reason: row.reason,
+        mint: row.mint || null,
+        symbol: row.symbol || null,
+        address: row.address || null,
+        signature: row.signature || null,
+        ok: row.ok === true,
+        tokens: row.tokens
+      }
+    });
+  }
+});
+tradingEngine.onLiveExitPrice = (tick) => {
+  if (!tick || !tick.mint) return null;
+  return liveExit.review(tick.mint, quoteFromTick(tick));
+};
+const liveExitTimer = setInterval(() => {
+  if (!liveExit || walletManager.simulationMode) return;
+  liveExit.reviewTracked().catch(() => {});
+}, 30000);
+if (typeof liveExitTimer.unref === 'function') liveExitTimer.unref();
+
+tradingEngine.onOwnSell = ({ mint, results }) => {
+  (results || []).forEach(row => {
+    if (row && row.address && Number(row.tokensSold) > 0) {
+      liveExit.noteManualSell(mint, row.address, row.tokensSold);
+    }
+  });
+};
 
 function chartFeedsLive() {
   const mint = tradingEngine.activeToken;
@@ -1010,8 +1086,69 @@ app.get('/api/research/exit-ladder', (req, res) => {
 
 app.post('/api/research/exit-ladder', (req, res) => {
   try {
-    const ladder = tradingEngine.configureExitLadder(req.body || {});
+    const body = req.body || {};
+    if (body.settings === true) {
+      const ladder = tradingEngine.updateLadderSettings(body);
+      if (liveExit) liveExit.snapshot();
+      res.json({ success: true, simulation: walletManager.simulationMode, ladder, liveExit: liveExit ? liveExit.snapshot() : null });
+      return;
+    }
+    const ladder = tradingEngine.configureExitLadder(body);
     res.json({ success: true, ladder });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/api/live-exit', (req, res) => {
+  res.json({ success: true, ...(liveExit ? liveExit.snapshot() : { enabled: false, positions: [] }) });
+});
+
+app.post('/api/live-exit', (req, res) => {
+  try {
+    if (!liveExit) throw new ValidationError('Live exit ladder is not available');
+    const body = req.body || {};
+    if (body.enabled !== true && body.enabled !== false) {
+      throw new ValidationError('enabled must be true or false');
+    }
+    res.json({ success: true, ...liveExit.setEnabled(body.enabled) });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/live-exit/attach', (req, res) => {
+  try {
+    if (!liveExit) throw new ValidationError('Live exit ladder is not available');
+    const mint = req.body && req.body.mint ? requireMint(req.body.mint) : tradingEngine.activeToken;
+    if (!mint) throw new ValidationError('Load a coin before attaching the live exit ladder');
+    const wallets = walletManager.walletList().map(wallet => {
+      const address = wallet.publicKey.toBase58();
+      const position = tradingEngine.positions.get(address);
+      const tokens = position && tradingEngine.activeToken === mint ? Number(position.tokens) || 0 : 0;
+      return { address, tokens };
+    }).filter(row => row.tokens > 0);
+    const attached = liveExit.attach({
+      mint,
+      symbol: req.body && req.body.symbol,
+      name: req.body && req.body.name,
+      source: 'manual',
+      wallets: wallets.length ? wallets : walletManager.walletList().map(wallet => ({
+        address: wallet.publicKey.toBase58(),
+        tokens: null
+      }))
+    });
+    res.json({ success: true, ...attached.snapshot, attached: true, mint });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/live-exit/settings', (req, res) => {
+  try {
+    const ladder = tradingEngine.updateLadderSettings(req.body || {});
+    const saved = liveExit ? liveExit.save() : null;
+    res.json({ success: true, ladder, ...(saved || {}), params: saved ? saved.params : ladder });
   } catch (err) {
     sendError(res, err);
   }
