@@ -302,9 +302,12 @@ function imageValue(image) {
 
 function publicLaunchRow(row) {
   const sourceRow = row || {};
-  const preview = sourceRow.socialsPreview && sourceRow.socialsPreview.x
-    ? sourceRow.socialsPreview
-    : buildSocialsPreview(sourceRow);
+  const live = sourceRow.simulation === false;
+  const preview = live
+    ? null
+    : (sourceRow.socialsPreview && sourceRow.socialsPreview.x
+      ? sourceRow.socialsPreview
+      : buildSocialsPreview(sourceRow));
   const image = imageValue(sourceRow.image) || imageValue(preview && preview.image);
   const description = String(sourceRow.description || (preview && preview.description) || '').slice(0, 180);
   return {
@@ -321,6 +324,8 @@ function publicLaunchRow(row) {
     imageUrl: image && image.startsWith('https://') ? image : null,
     imageFile: /^[A-Za-z0-9._-]{1,80}$/.test(String(sourceRow.imageFile || '')) ? sourceRow.imageFile : null,
     exitLadderArmed: sourceRow.exitLadderArmed === true,
+    exitNote: sourceRow.exitNote || null,
+    solSpent: Number.isFinite(Number(sourceRow.solSpent)) ? Number(sourceRow.solSpent) : null,
     simulation: sourceRow.simulation !== false,
     launchMode: sourceRow.launchMode || null,
     socialsPreview: summarizeSocials(preview)

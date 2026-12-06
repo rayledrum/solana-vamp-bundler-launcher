@@ -279,7 +279,16 @@ function handleWsMessage(msg) {
       loadMasterWallet();
       loadSubWallets();
       loadLiveStats();
+      loadAutoLaunchStatus();
       break;
+
+    case 'AUTO_LAUNCH': {
+      const payload = msg.payload || {};
+      const reason = payload.reason || payload.status || 'update';
+      logTerminal(`[Auto-Launch] ${reason}`);
+      loadAutoLaunchStatus();
+      break;
+    }
 
     case 'HEARTBEAT':
       noteSimulationMode(simulationModeFromUpdate(msg));
@@ -2858,7 +2867,10 @@ function autoLaunchConfigBody() {
     subWalletBuySol: Number(autoLaunchField('autoLaunchSubSol')),
     minMcap: Number(autoLaunchField('autoLaunchMinMcap')),
     minLiquidity: Number(autoLaunchField('autoLaunchMinLiq')),
-    minVolume: Number(autoLaunchField('autoLaunchMinVol'))
+    minVolume: Number(autoLaunchField('autoLaunchMinVol')),
+    maxDevSol: Number(autoLaunchField('autoLaunchMaxDevSol')),
+    maxSubSol: Number(autoLaunchField('autoLaunchMaxSubSol')),
+    maxTotalSol: Number(autoLaunchField('autoLaunchMaxTotalSol'))
   };
 }
 
@@ -2873,7 +2885,23 @@ function paintAutoLaunch(data) {
     modeEl.style.borderColor = sim ? 'rgba(0,196,140,0.35)' : 'rgba(251,191,36,0.45)';
   }
   statusEl.textContent = data.status || (data.running ? 'Running' : 'Stopped');
-  statusEl.style.color = !sim ? '#fbbf24' : (data.running ? '#00c48c' : '#cbd5e1');
+  const armed = data.liveArmed === true && !sim;
+  statusEl.style.color = armed ? '#fecdd3' : (!sim ? '#fbbf24' : (data.running ? '#00c48c' : '#cbd5e1'));
+  const armState = document.getElementById('autoLaunchArmState');
+  if (armState) {
+    armState.textContent = armed ? 'ARMED' : 'Disarmed';
+    armState.style.color = armed ? '#fecdd3' : '#94a3b8';
+  }
+  const armButton = document.getElementById('autoLaunchArm');
+  if (armButton) {
+    armButton.dataset.armed = armed ? '1' : '0';
+    armButton.textContent = armed ? 'Disarm LIVE Auto-Launch' : 'Arm LIVE Auto-Launch';
+    armButton.style.color = armed ? '#fff' : '#94a3b8';
+    armButton.style.background = armed ? '#b91c1c' : '#111827';
+    armButton.style.borderColor = armed ? '#7f1d1d' : '#334155';
+  }
+  const armBanner = document.getElementById('liveAutoLaunchBanner');
+  if (armBanner) armBanner.style.display = armed ? 'block' : 'none';
   const decisionEl = document.getElementById('autoLaunchDecision');
   const decision = data.lastDecision;
   if (decisionEl) {
@@ -2888,7 +2916,8 @@ function paintAutoLaunch(data) {
   if (metaEl) {
     const remain = Number(data.cooldownRemainingSec) || 0;
     const remainText = remain >= 60 ? `${Math.ceil(remain / 60)}m` : `${remain}s`;
-    metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
+    const liveToday = Number(data.todayLiveCount) || 0;
+    metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · live ${liveToday}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
   }
   const limits = data.spendLimits || {};
   const devMax = Number(limits.maxDevSol);
@@ -2900,7 +2929,16 @@ function paintAutoLaunch(data) {
   if (subCapInput && subMax > 0) subCapInput.max = String(subMax);
   const spendHint = document.getElementById('autoLaunchSpendHint');
   if (spendHint && devMax > 0 && subMax > 0 && totalMax > 0) {
-    spendHint.textContent = `Dev buy up to ${devMax} SOL, each sub up to ${subMax} SOL, ${totalMax} SOL total per auto-launch.`;
+    spendHint.textContent = `Dev buy up to ${devMax} SOL, each sub up to ${subMax} SOL, ${totalMax} SOL total per auto-launch. Caps are editable and apply to auto-launch only.`;
+  }
+  const spend = data.spend || {};
+  const meter = document.getElementById('autoLaunchSpendMeter');
+  if (meter && devMax > 0 && subMax > 0 && totalMax > 0) {
+    const launchTotal = Number(spend.totalSol);
+    const liveSol = Number(spend.todayLiveSol);
+    const shownTotal = Number.isFinite(launchTotal) ? launchTotal : 0;
+    const shownLive = Number.isFinite(liveSol) ? liveSol : 0;
+    meter.textContent = `Live today ${Number(data.todayLiveCount) || 0}/${data.maxLaunchesPerDay || 0} · this launch ${shownTotal} / ${totalMax} SOL · master ${spend.devSol == null ? '—' : spend.devSol}/${devMax} · sub ${spend.subSol == null ? '—' : spend.subSol}/${subMax} · live SOL today ${shownLive}`;
   }
   const cfg = data.config || {};
   setAutoLaunchField('autoLaunchSource', cfg.source || 'both');
@@ -2912,6 +2950,9 @@ function paintAutoLaunch(data) {
   setAutoLaunchField('autoLaunchDevSol', cfg.devBuySol);
   setAutoLaunchField('autoLaunchSubCount', cfg.subWalletCount);
   setAutoLaunchField('autoLaunchSubSol', cfg.subWalletBuySol);
+  setAutoLaunchField('autoLaunchMaxDevSol', cfg.maxDevSol);
+  setAutoLaunchField('autoLaunchMaxSubSol', cfg.maxSubSol);
+  setAutoLaunchField('autoLaunchMaxTotalSol', cfg.maxTotalSol);
   setAutoLaunchField('autoLaunchMinMcap', cfg.minMcap);
   setAutoLaunchField('autoLaunchMinLiq', cfg.minLiquidity);
   setAutoLaunchField('autoLaunchMinVol', cfg.minVolume);
@@ -3010,9 +3051,10 @@ function autoLaunchCard(row, ladderOn) {
     if (when.textContent) meta.appendChild(when);
   }
   const badge = document.createElement('span');
-  const armed = row.exitLadderArmed === true && ladderOn;
-  badge.textContent = armed ? 'exit ladder armed' : 'exit ladder off';
-  badge.style.color = armed ? '#00c48c' : '#94a3b8';
+  const liveRow = row.simulation === false;
+  const armed = !liveRow && row.exitLadderArmed === true && ladderOn;
+  badge.textContent = liveRow ? 'live position on manual desk' : (armed ? 'exit ladder armed' : 'exit ladder off');
+  badge.style.color = liveRow ? '#fecdd3' : (armed ? '#00c48c' : '#94a3b8');
   meta.appendChild(badge);
   body.appendChild(meta);
 
@@ -3054,6 +3096,7 @@ function autoLaunchCard(row, ladderOn) {
   }
   card.appendChild(body);
 
+  if (liveRow) return card;
   const socials = document.createElement('button');
   socials.type = 'button';
   socials.className = 'auto-launch-socials';
@@ -3223,6 +3266,40 @@ async function saveAutoLaunchConfig() {
   } catch (err) {
     showToast(err.message, 'error');
     return false;
+  }
+}
+
+async function autoLaunchArm() {
+  const button = document.getElementById('autoLaunchArm');
+  const armed = button && button.dataset.armed === '1';
+  if (!armed && state.simulationMode !== false) {
+    const note = 'Arm refused: switch the desk to LIVE before arming auto-launch';
+    logTerminal(`[Auto-Launch] ${note}`);
+    showToast(note, 'error');
+    return;
+  }
+  if (!armed) {
+    const masterCap = autoLaunchField('autoLaunchMaxDevSol') || '2';
+    const subCap = autoLaunchField('autoLaunchMaxSubSol') || '2';
+    const totalCap = autoLaunchField('autoLaunchMaxTotalSol') || '5';
+    const accepted = window.confirm(`Arm LIVE auto-launch? The background loop and Run 1 Cycle can spend real SOL, up to ${masterCap} SOL from the master wallet, ${subCap} SOL per sub-wallet, and ${totalCap} SOL total per launch. This arm is not saved. It turns off if you return to simulation or a launch fails.`);
+    if (!accepted) return;
+  }
+  try {
+    const res = await apiFetch('/api/auto-launch/arm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ armed: !armed, confirm: !armed })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not change live auto-launch arm');
+    paintAutoLaunch(data);
+    const note = data.liveArmed ? 'LIVE auto-launch armed' : 'LIVE auto-launch disarmed';
+    logTerminal(`[Auto-Launch] ${note}`);
+    showToast(note, data.liveArmed ? 'warning' : 'info');
+  } catch (err) {
+    logTerminal(`[Auto-Launch] ${err.message}`);
+    showToast(err.message, 'error');
   }
 }
 
