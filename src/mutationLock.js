@@ -8,6 +8,7 @@ function labelAction(action) {
     launch: 'Launch',
     disperse: 'Disperse',
     drain: 'Drain',
+    withdraw: 'Withdraw',
     'reclaim-rent': 'Reclaim rent'
   };
   return names[action] || String(action || 'Request');

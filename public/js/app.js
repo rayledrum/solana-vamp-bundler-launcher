@@ -12,6 +12,7 @@ const state = {
   selectedJitoTip: 0.005,
   maxJitoTipSol: 0.01,
   spendLimits: null,
+  blockedAddresses: [],
   launchMode: 'bundle',
   bundleForm: emptyBundleForm(),
   vampMinMcap: 0,
@@ -387,6 +388,12 @@ function handleWsMessage(msg) {
     case 'SOL_DRAINED':
       logTerminal(`🧹 [Drain] Reclaimed ${msg.payload.drainedSol} SOL to Master Dev wallet.`);
       showToast(`Drained ${msg.payload.drainedSol} SOL to Master`, 'success');
+      loadMasterWallet();
+      loadSubWallets();
+      break;
+
+    case 'SOL_WITHDRAWN':
+      logWithdrawResult(msg.payload || {});
       loadMasterWallet();
       loadSubWallets();
       break;
@@ -1791,6 +1798,8 @@ async function loadStatus() {
     const res = await apiFetch('/api/status');
     const data = await res.json();
     if (data.limits) state.spendLimits = data.limits;
+    if (Array.isArray(data.blockedAddresses)) state.blockedAddresses = data.blockedAddresses;
+    if (typeof paintWithdrawQuote === 'function') paintWithdrawQuote();
     noteSimulationMode(simulationModeFromUpdate(data));
     if (data.currentSlot) {
       document.getElementById('slotDisplay').innerText = `Slot: ${data.currentSlot.toLocaleString()}`;
@@ -4156,6 +4165,7 @@ function renderStoredBalances() {
     renderDualBalance(document.getElementById('masterBalanceLine'), state.masterWallet);
     renderDualBalance(document.getElementById('disperseBalanceHint'), state.masterWallet);
   }
+  paintWithdrawQuote();
 }
 
 async function loadMasterWallet() {
@@ -4314,6 +4324,181 @@ async function executeDisperseSol() {
     }
   } catch (e) {
     showToast('Disperse error: ' + e.message, 'error');
+  }
+}
+
+function withdrawPriorityFeeSol() {
+  const configured = state.spendLimits && Number(state.spendLimits.priorityFeeSol);
+  if (Number.isFinite(configured) && configured >= 0) return configured;
+  return WithdrawMath.DEFAULT_PRIORITY_FEE_SOL;
+}
+
+function masterWithdrawQuote() {
+  const sim = state.simulationMode !== false;
+  const row = state.masterWallet;
+  if (!row || typeof WithdrawMath === 'undefined') {
+    return { sim, balanceLamports: null, maxLamports: null, feeReserveLamports: null };
+  }
+  const sol = sim ? Number(row.simBalance) : Number(row.liveBalance);
+  if (!Number.isFinite(sol)) {
+    return { sim, balanceLamports: null, maxLamports: null, feeReserveLamports: null };
+  }
+  const balanceLamports = WithdrawMath.solToLamports(sol);
+  const feeReserveLamports = WithdrawMath.feeReserveLamports(withdrawPriorityFeeSol());
+  const maxLamports = WithdrawMath.maxWithdrawLamports(balanceLamports, feeReserveLamports, 0);
+  return { sim, balanceLamports, maxLamports, feeReserveLamports };
+}
+
+function paintWithdrawQuote() {
+  const balanceEl = document.getElementById('withdrawBalanceLine');
+  const maxEl = document.getElementById('withdrawMaxLine');
+  if (!balanceEl || !maxEl) return;
+  const quote = masterWithdrawQuote();
+  const mode = quote.sim ? 'SIM' : 'LIVE';
+  if (quote.balanceLamports == null) {
+    balanceEl.textContent = `${mode} balance unavailable`;
+    maxEl.textContent = 'Max unavailable';
+    return;
+  }
+  balanceEl.textContent = `${mode} balance ${WithdrawMath.formatLamports(quote.balanceLamports)} SOL`;
+  maxEl.textContent = `Max ${WithdrawMath.formatLamports(quote.maxLamports)} SOL · fee reserve ${WithdrawMath.formatLamports(quote.feeReserveLamports)} SOL`;
+}
+
+function fillWithdrawMax() {
+  const quote = masterWithdrawQuote();
+  const input = document.getElementById('withdrawAmount');
+  if (!input) return;
+  if (quote.balanceLamports == null) {
+    showToast(`${quote.sim ? 'SIM' : 'LIVE'} balance is unavailable, so Max cannot be filled`, 'warning');
+    return;
+  }
+  if (!(quote.maxLamports > 0)) {
+    showToast('Nothing to withdraw. The master balance does not cover the transaction fee.', 'warning');
+    input.value = '0';
+    return;
+  }
+  input.value = WithdrawMath.formatLamports(quote.maxLamports);
+}
+
+function isOwnSubWallet(address) {
+  return (state.subWallets || []).some(row => row && row.address === address);
+}
+
+function blockedWithdrawAddress(address) {
+  return (state.blockedAddresses || []).indexOf(address) !== -1;
+}
+
+const loggedWithdrawals = new Set();
+
+function logWithdrawResult(data) {
+  if (!data || data.success === false) return;
+  const amount = data.amountSol == null ? '?' : data.amountSol;
+  const destination = data.destination || '';
+  const key = `${data.simulation ? 'sim' : 'live'}:${destination}:${data.amountLamports}:${data.signature || ''}`;
+  if (loggedWithdrawals.has(key)) return;
+  loggedWithdrawals.add(key);
+  if (data.simulation) {
+    logTerminal(`[Withdraw] SIMULATION ${amount} SOL to ${destination}. No on-chain transaction was sent.`);
+    return;
+  }
+  const signature = data.signature || '';
+  const href = typeof data.solscanUrl === 'string' && /^https:\/\/solscan\.io\/tx\/[1-9A-HJ-NP-Za-km-z]+$/.test(data.solscanUrl)
+    ? data.solscanUrl
+    : '';
+  const term = document.getElementById('terminalLogs');
+  if (!term || !href) {
+    logTerminal(`[Withdraw] LIVE ${amount} SOL to ${destination}. ${signature}${href ? ' ' + href : ''}`);
+    return;
+  }
+  const div = document.createElement('div');
+  const time = document.createElement('span');
+  time.className = 'text-slate-500';
+  time.textContent = `[${new Date().toLocaleTimeString()}] `;
+  const body = document.createElement('span');
+  body.textContent = `[Withdraw] LIVE ${amount} SOL to ${destination}. `;
+  const link = document.createElement('a');
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = signature;
+  link.style.color = '#00d4ff';
+  div.append(time, body, link);
+  term.appendChild(div);
+  term.scrollTop = term.scrollHeight;
+}
+
+async function executeWithdrawSol() {
+  const destinationInput = document.getElementById('withdrawDestination');
+  const amountInput = document.getElementById('withdrawAmount');
+  const destination = destinationInput ? destinationInput.value.trim() : '';
+  const amountText = amountInput ? amountInput.value.trim() : '';
+  if (!destination) {
+    showToast('Destination is required', 'warning');
+    return;
+  }
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(destination)) {
+    showToast('Destination is not a valid Solana address', 'error');
+    return;
+  }
+  const master = state.masterWallet && state.masterWallet.address;
+  if (master && destination === master) {
+    showToast('Destination is the master wallet itself. Choose a different address.', 'error');
+    return;
+  }
+  if (blockedWithdrawAddress(destination)) {
+    showToast(`Wallet ${destination} is blocklisted and cannot be funded. It was published with an old build and must not be funded or used to trade.`, 'error');
+    return;
+  }
+  const quote = masterWithdrawQuote();
+  if (quote.balanceLamports == null) {
+    showToast(`${quote.sim ? 'SIM' : 'LIVE'} balance is unavailable, so the max cannot be checked`, 'warning');
+    return;
+  }
+  const amountLamports = WithdrawMath.solToLamports(amountText);
+  const refusal = amountLamports == null
+    ? 'Amount must be greater than 0'
+    : WithdrawMath.withdrawalRefusal({
+      balanceLamports: quote.balanceLamports,
+      amountLamports,
+      feeReserveLamports: quote.feeReserveLamports,
+      rentExemptLamports: WithdrawMath.DEFAULT_RENT_EXEMPT_LAMPORTS,
+      closable: true
+    });
+  if (refusal) {
+    showToast(refusal, 'error');
+    return;
+  }
+  const modeLine = quote.sim
+    ? 'Mode: SIMULATION. No transaction will be sent.'
+    : 'Mode: LIVE. This sends a real transfer on mainnet.';
+  const subLine = isOwnSubWallet(destination)
+    ? "\n\nWarning: this address is one of this bot's sub-wallets."
+    : '';
+  const confirmed = window.confirm(
+    `Withdraw ${amountText} SOL (${amountLamports} lamports) from the master wallet?\n\nDestination: ${destination}\n\n${modeLine}${subLine}`
+  );
+  if (!confirmed) return;
+  try {
+    showToast(quote.sim ? 'Simulating master withdrawal...' : 'Sending master withdrawal...', 'info');
+    const res = await apiFetch('/api/wallets/withdraw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ destination, amountSol: amountText })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success !== true) {
+      throw new Error(data.error || 'Withdraw failed');
+    }
+    logWithdrawResult(data);
+    if (data.simulation) {
+      showToast(`Simulation only. ${data.amountSol} SOL was not sent on-chain.`, 'info');
+    } else {
+      showToast(`Sent ${data.amountSol} SOL. ${data.signature}`, 'success');
+    }
+    loadMasterWallet();
+    loadSubWallets();
+  } catch (err) {
+    showToast('Withdraw error: ' + err.message, 'error');
   }
 }
 
