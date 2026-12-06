@@ -26,7 +26,7 @@ const { emptyBook, applyBuy, applySell, quotePosition, priceFromTrade, knownTrad
 const { pumpPortalFeedEvent } = require('./curveFeed');
 const { curveState, MIGRATION_DESTINATION, ammOut } = require('./bondingCurve');
 const { safetyChecks } = require('./safetyChecks');
-const { DEFAULT_LADDER, freshState, planExit, noteFill } = require('./research/exitLadder');
+const { DEFAULT_LADDER, freshState, planExit, noteFill, normalizeLadderSettings } = require('./research/exitLadder');
 const { buildExitAlert, planBleedExit, applyEntryGate, assessMint, entryDecision } = require('./research/bleedExit');
 const { scoreFarmEntry, planFarmExit } = require('./research/farmRide');
 const { createVolumeStrategy, readBumpLimits, delayMs } = require('./volumeStrategy');
@@ -220,6 +220,9 @@ class TradingEngine {
       timestamp: Date.now()
     });
     this.noteMarketPrice(tick.mint, tick.priceSol, { simulated: false });
+    if (typeof this.onLiveExitPrice === 'function') {
+      Promise.resolve(this.onLiveExitPrice(tick)).catch(() => {});
+    }
   }
 
   bookKey(mint, address) {
@@ -1625,13 +1628,37 @@ class TradingEngine {
     });
   }
 
+  noteDeskSell(mint, results, fromLadder, isSim) {
+    if (fromLadder || isSim || typeof this.onOwnSell !== 'function') return;
+    try {
+      this.onOwnSell({ mint, results: Array.isArray(results) ? results : [] });
+    } catch (err) { /* a ladder book update must not fail the sell response */ }
+  }
+
+  // Levels are shared with the live ladder and can be edited in either mode.
+  // The sim `enabled` switch still cannot turn on while the desk is live.
+  updateLadderSettings(input = {}) {
+    const settings = normalizeLadderSettings(input, this.exitLadder || DEFAULT_LADDER);
+    this.exitLadder = {
+      ...DEFAULT_LADDER,
+      ...(this.exitLadder || {}),
+      ...settings,
+      enabled: Boolean(this.exitLadder && this.exitLadder.enabled)
+    };
+    return this.exitLadder;
+  }
+
   configureExitLadder(input = {}) {
     if (!walletManager.simulationMode) {
       throw new ValidationError('Exit ladder is simulation-only and stays off in live mode');
     }
+    const settings = normalizeLadderSettings(
+      { ...(this.exitLadder || {}), ...(input || {}) },
+      this.exitLadder || DEFAULT_LADDER
+    );
     this.exitLadder = {
       ...DEFAULT_LADDER,
-      ...input,
+      ...settings,
       enabled: Boolean(input.enabled)
     };
     return this.exitLadder;
@@ -1869,6 +1896,7 @@ class TradingEngine {
     });
 
     if (!fromBumper) this.reconcileBumpLots(targets, sellPct);
+    this.noteDeskSell(mint, results, fromLadder, isSim);
     if (!fromBumper && !fromLadder && sellPct === 100 && this.bumperActiveOn(mint)) {
       await this.haltBumper('Stopped: user sold out');
     }

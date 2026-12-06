@@ -125,6 +125,7 @@ function bindShellActions() {
     if (name === 'toggleSelectAll') return toggleSelectAllRows(el.checked);
     if (name === 'toggleSafetyAuto') return toggleSafetyAuto(el.checked);
     if (name === 'saveExitLadder') return saveExitLadder(el.checked);
+    if (name === 'saveLiveExit') return saveLiveExit(el.checked);
     if (name === 'saveFarmRide') return saveFarmRide(el.checked);
     if (name === 'refreshResearch') return refreshResearch();
     if (name === 'logoSelect') return handleLogoSelect(event);
@@ -171,10 +172,12 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStatus();
   refreshResearch();
   loadAutoLaunchStatus();
+  loadLiveExit();
   loadCollectorStatus();
   setInterval(() => {
     if (document.hidden) return;
     loadAutoLaunchStatus();
+    loadLiveExit();
     loadCollectorStatus();
     loadFarmRideScanner();
   }, 5000);
@@ -279,7 +282,25 @@ function handleWsMessage(msg) {
       loadMasterWallet();
       loadSubWallets();
       loadLiveStats();
+      loadAutoLaunchStatus();
+      loadLiveExit();
       break;
+
+    case 'LIVE_EXIT': {
+      const payload = msg.payload || {};
+      const sig = payload.signature ? ` https://solscan.io/tx/${payload.signature}` : '';
+      logTerminal(`[Live exit] ${payload.reason || payload.action || 'update'}${sig}`);
+      loadLiveExit();
+      break;
+    }
+
+    case 'AUTO_LAUNCH': {
+      const payload = msg.payload || {};
+      const reason = payload.reason || payload.status || 'update';
+      logTerminal(`[Auto-Launch] ${reason}`);
+      loadAutoLaunchStatus();
+      break;
+    }
 
     case 'HEARTBEAT':
       noteSimulationMode(simulationModeFromUpdate(msg));
@@ -2858,7 +2879,10 @@ function autoLaunchConfigBody() {
     subWalletBuySol: Number(autoLaunchField('autoLaunchSubSol')),
     minMcap: Number(autoLaunchField('autoLaunchMinMcap')),
     minLiquidity: Number(autoLaunchField('autoLaunchMinLiq')),
-    minVolume: Number(autoLaunchField('autoLaunchMinVol'))
+    minVolume: Number(autoLaunchField('autoLaunchMinVol')),
+    maxDevSol: Number(autoLaunchField('autoLaunchMaxDevSol')),
+    maxSubSol: Number(autoLaunchField('autoLaunchMaxSubSol')),
+    maxTotalSol: Number(autoLaunchField('autoLaunchMaxTotalSol'))
   };
 }
 
@@ -2873,7 +2897,23 @@ function paintAutoLaunch(data) {
     modeEl.style.borderColor = sim ? 'rgba(0,196,140,0.35)' : 'rgba(251,191,36,0.45)';
   }
   statusEl.textContent = data.status || (data.running ? 'Running' : 'Stopped');
-  statusEl.style.color = !sim ? '#fbbf24' : (data.running ? '#00c48c' : '#cbd5e1');
+  const armed = data.liveArmed === true && !sim;
+  statusEl.style.color = armed ? '#fecdd3' : (!sim ? '#fbbf24' : (data.running ? '#00c48c' : '#cbd5e1'));
+  const armState = document.getElementById('autoLaunchArmState');
+  if (armState) {
+    armState.textContent = armed ? 'ARMED' : 'Disarmed';
+    armState.style.color = armed ? '#fecdd3' : '#94a3b8';
+  }
+  const armButton = document.getElementById('autoLaunchArm');
+  if (armButton) {
+    armButton.dataset.armed = armed ? '1' : '0';
+    armButton.textContent = armed ? 'Disarm LIVE Auto-Launch' : 'Arm LIVE Auto-Launch';
+    armButton.style.color = armed ? '#fff' : '#94a3b8';
+    armButton.style.background = armed ? '#b91c1c' : '#111827';
+    armButton.style.borderColor = armed ? '#7f1d1d' : '#334155';
+  }
+  const armBanner = document.getElementById('liveAutoLaunchBanner');
+  if (armBanner) armBanner.style.display = armed ? 'block' : 'none';
   const decisionEl = document.getElementById('autoLaunchDecision');
   const decision = data.lastDecision;
   if (decisionEl) {
@@ -2888,7 +2928,8 @@ function paintAutoLaunch(data) {
   if (metaEl) {
     const remain = Number(data.cooldownRemainingSec) || 0;
     const remainText = remain >= 60 ? `${Math.ceil(remain / 60)}m` : `${remain}s`;
-    metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
+    const liveToday = Number(data.todayLiveCount) || 0;
+    metaEl.textContent = `Today ${data.todayCount || 0}/${data.maxLaunchesPerDay || 0} · live ${liveToday}/${data.maxLaunchesPerDay || 0} · cooldown ${remainText}`;
   }
   const limits = data.spendLimits || {};
   const devMax = Number(limits.maxDevSol);
@@ -2900,7 +2941,16 @@ function paintAutoLaunch(data) {
   if (subCapInput && subMax > 0) subCapInput.max = String(subMax);
   const spendHint = document.getElementById('autoLaunchSpendHint');
   if (spendHint && devMax > 0 && subMax > 0 && totalMax > 0) {
-    spendHint.textContent = `Dev buy up to ${devMax} SOL, each sub up to ${subMax} SOL, ${totalMax} SOL total per auto-launch.`;
+    spendHint.textContent = `Dev buy up to ${devMax} SOL, each sub up to ${subMax} SOL, ${totalMax} SOL total per auto-launch. Caps are editable and apply to auto-launch only.`;
+  }
+  const spend = data.spend || {};
+  const meter = document.getElementById('autoLaunchSpendMeter');
+  if (meter && devMax > 0 && subMax > 0 && totalMax > 0) {
+    const launchTotal = Number(spend.totalSol);
+    const liveSol = Number(spend.todayLiveSol);
+    const shownTotal = Number.isFinite(launchTotal) ? launchTotal : 0;
+    const shownLive = Number.isFinite(liveSol) ? liveSol : 0;
+    meter.textContent = `Live today ${Number(data.todayLiveCount) || 0}/${data.maxLaunchesPerDay || 0} · this launch ${shownTotal} / ${totalMax} SOL · master ${spend.devSol == null ? '—' : spend.devSol}/${devMax} · sub ${spend.subSol == null ? '—' : spend.subSol}/${subMax} · live SOL today ${shownLive}`;
   }
   const cfg = data.config || {};
   setAutoLaunchField('autoLaunchSource', cfg.source || 'both');
@@ -2912,6 +2962,9 @@ function paintAutoLaunch(data) {
   setAutoLaunchField('autoLaunchDevSol', cfg.devBuySol);
   setAutoLaunchField('autoLaunchSubCount', cfg.subWalletCount);
   setAutoLaunchField('autoLaunchSubSol', cfg.subWalletBuySol);
+  setAutoLaunchField('autoLaunchMaxDevSol', cfg.maxDevSol);
+  setAutoLaunchField('autoLaunchMaxSubSol', cfg.maxSubSol);
+  setAutoLaunchField('autoLaunchMaxTotalSol', cfg.maxTotalSol);
   setAutoLaunchField('autoLaunchMinMcap', cfg.minMcap);
   setAutoLaunchField('autoLaunchMinLiq', cfg.minLiquidity);
   setAutoLaunchField('autoLaunchMinVol', cfg.minVolume);
@@ -3010,9 +3063,12 @@ function autoLaunchCard(row, ladderOn) {
     if (when.textContent) meta.appendChild(when);
   }
   const badge = document.createElement('span');
-  const armed = row.exitLadderArmed === true && ladderOn;
-  badge.textContent = armed ? 'exit ladder armed' : 'exit ladder off';
-  badge.style.color = armed ? '#00c48c' : '#94a3b8';
+  const liveRow = row.simulation === false;
+  const armed = !liveRow && row.exitLadderArmed === true && ladderOn;
+  badge.textContent = liveRow
+    ? (row.exitLadderArmed ? 'live exit ladder tracking' : 'live ladder off')
+    : (armed ? 'exit ladder armed' : 'exit ladder off');
+  badge.style.color = liveRow ? '#fecdd3' : (armed ? '#00c48c' : '#94a3b8');
   meta.appendChild(badge);
   body.appendChild(meta);
 
@@ -3054,6 +3110,7 @@ function autoLaunchCard(row, ladderOn) {
   }
   card.appendChild(body);
 
+  if (liveRow) return card;
   const socials = document.createElement('button');
   socials.type = 'button';
   socials.className = 'auto-launch-socials';
@@ -3226,6 +3283,41 @@ async function saveAutoLaunchConfig() {
   }
 }
 
+async function autoLaunchArm() {
+  const button = document.getElementById('autoLaunchArm');
+  const armed = button && button.dataset.armed === '1';
+  if (!armed && state.simulationMode !== false) {
+    const note = 'Arm refused: switch the desk to LIVE before arming auto-launch';
+    logTerminal(`[Auto-Launch] ${note}`);
+    showToast(note, 'error');
+    return;
+  }
+  if (!armed) {
+    const masterCap = autoLaunchField('autoLaunchMaxDevSol') || '2';
+    const subCap = autoLaunchField('autoLaunchMaxSubSol') || '2';
+    const totalCap = autoLaunchField('autoLaunchMaxTotalSol') || '5';
+    const accepted = window.confirm(`Arm LIVE auto-launch? The background loop and Run 1 Cycle can spend real SOL, up to ${masterCap} SOL from the master wallet, ${subCap} SOL per sub-wallet, and ${totalCap} SOL total per launch. This arm is not saved. It turns off if you return to simulation or a launch fails.`);
+    if (!accepted) return;
+  }
+  try {
+    const res = await apiFetch('/api/auto-launch/arm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ armed: !armed, confirm: !armed })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not change live auto-launch arm');
+    paintAutoLaunch(data);
+    loadLiveExit();
+    const note = data.liveArmed ? 'LIVE auto-launch armed' : 'LIVE auto-launch disarmed';
+    logTerminal(`[Auto-Launch] ${note}`);
+    showToast(note, data.liveArmed ? 'warning' : 'info');
+  } catch (err) {
+    logTerminal(`[Auto-Launch] ${err.message}`);
+    showToast(err.message, 'error');
+  }
+}
+
 async function autoLaunchToggle() {
   const toggle = document.getElementById('autoLaunchToggle');
   const running = toggle && toggle.dataset.running === '1';
@@ -3380,6 +3472,146 @@ async function refreshResearch() {
     }
   } catch (err) {
     metaEl.textContent = 'Research unavailable.';
+  }
+}
+
+function ladderField(id) {
+  const el = document.getElementById(id);
+  return el ? el.value : '';
+}
+
+function setLadderField(id, value) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el || value == null) return;
+  const next = String(value);
+  if (el.value !== next) el.value = next;
+}
+
+function ladderSettingsBody() {
+  return {
+    milestones: [1, 2, 3].map(index => ({
+      mcapUsd: Number(ladderField(`ladderMcap${index}`)),
+      sellPct: Number(ladderField(`ladderSell${index}`))
+    })),
+    moonbagPct: Number(ladderField('ladderMoonbag')),
+    stallMinutes: Number(ladderField('ladderStall')),
+    stallAboveEntryPct: Number(ladderField('ladderStallAbove')),
+    maxCurvePct: Number(ladderField('ladderCurve')),
+    minSellGapSec: Number(ladderField('ladderGap'))
+  };
+}
+
+function paintLiveExit(data) {
+  if (!data) return;
+  const box = document.getElementById('liveExitEnabled');
+  if (box && document.activeElement !== box) box.checked = data.enabled === true;
+  const params = data.params || {};
+  const steps = Array.isArray(params.milestones) ? params.milestones : [];
+  [1, 2, 3].forEach((index) => {
+    const step = steps[index - 1];
+    if (!step) return;
+    setLadderField(`ladderMcap${index}`, step.mcapUsd);
+    setLadderField(`ladderSell${index}`, step.sellPct);
+  });
+  setLadderField('ladderMoonbag', params.moonbagPct);
+  setLadderField('ladderStall', params.stallMinutes);
+  setLadderField('ladderStallAbove', params.stallAboveEntryPct);
+  setLadderField('ladderCurve', params.maxCurvePct);
+  if (params.minSellGapMs != null) setLadderField('ladderGap', Math.round(Number(params.minSellGapMs) / 1000));
+  const list = document.getElementById('liveExitList');
+  if (!list) return;
+  const rows = Array.isArray(data.positions) ? data.positions : [];
+  list.textContent = '';
+  if (!rows.length) {
+    list.textContent = 'No live ladder positions.';
+    return;
+  }
+  const mode = data.live === true ? (data.enabled ? 'LIVE' : 'off') : 'paused in SIM';
+  rows.forEach(row => {
+    const line = document.createElement('div');
+    const multiple = row.multiple > 0 ? `${Number(row.multiple).toFixed(2)}x` : '—';
+    const name = row.symbol || row.name || (row.mint || '').slice(0, 6);
+    line.textContent = `${name} · ${mode} · next ${row.nextStep || '—'} · PnL ${multiple}`;
+    list.appendChild(line);
+    (row.history || []).slice(-2).forEach(entry => {
+      const note = document.createElement('div');
+      note.style.color = '#94a3b8';
+      const sig = entry.signature ? ` ${entry.signature.slice(0, 8)}…` : '';
+      note.textContent = `${entry.reason || entry.action || ''}${sig}`;
+      list.appendChild(note);
+    });
+  });
+}
+
+async function loadLiveExit() {
+  if (!document.getElementById('liveExitList') && !document.getElementById('liveExitEnabled')) return;
+  try {
+    const res = await apiFetch('/api/live-exit');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return;
+    paintLiveExit(data);
+  } catch (err) { /* the next poll retries */ }
+}
+
+async function saveLadderSettings() {
+  try {
+    const res = await apiFetch('/api/live-exit/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ladderSettingsBody())
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Ladder settings were rejected');
+    paintLiveExit(data);
+    showToast('Exit ladder settings saved for SIM and LIVE', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function saveLiveExit(enabled) {
+  try {
+    const res = await apiFetch('/api/live-exit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: Boolean(enabled) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not change the live exit ladder');
+    paintLiveExit(data);
+    const note = data.enabled ? 'Live exit ladder on' : 'Live exit ladder off. Open positions stay tracked.';
+    logTerminal(`[Live exit] ${note}`);
+    showToast(note, data.enabled ? 'warning' : 'info');
+  } catch (err) {
+    const box = document.getElementById('liveExitEnabled');
+    if (box) box.checked = !enabled;
+    logTerminal(`[Live exit] ${err.message}`);
+    showToast(err.message, 'error');
+  }
+}
+
+async function attachLiveExit() {
+  const mint = state.activeToken;
+  if (!mint) {
+    showToast('Load a coin before attaching the live exit ladder', 'warning');
+    return;
+  }
+  const accepted = window.confirm('Attach the live exit ladder to the active coin? It sells only while the desk is LIVE and the live ladder is on. Nothing is sold in simulation.');
+  if (!accepted) return;
+  try {
+    const res = await apiFetch('/api/live-exit/attach', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mint })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not attach the live exit ladder');
+    paintLiveExit(data);
+    logTerminal(`[Live exit] Attached ${mint}`);
+    showToast('Live exit ladder attached', 'info');
+  } catch (err) {
+    logTerminal(`[Live exit] ${err.message}`);
+    showToast(err.message, 'error');
   }
 }
 

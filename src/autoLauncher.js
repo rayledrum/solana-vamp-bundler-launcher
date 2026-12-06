@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { ValidationError } = require('./validation');
+const { ValidationError, bundleTipCount } = require('./validation');
+const { isBlockedAddress, blockReason } = require('./walletBlocklist');
 const { freshState } = require('./research/exitLadder');
 const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow } = require('./socialsPreview');
 const { topRisingCluster } = require('./research/metaSummary');
@@ -38,8 +39,20 @@ const DEFAULT_CONFIG = Object.freeze({
   minMcap: 10000,
   minLiquidity: 5000,
   minVolume: 8000,
-  recentWindowHours: 24
+  recentWindowHours: 24,
+  // Defaults match AUTO_LAUNCH_MAX_* (2 / 2 / 5). The panel can edit them.
+  maxDevSol: config.AUTO_LAUNCH_MAX_DEV_SOL,
+  maxSubSol: config.AUTO_LAUNCH_MAX_SUB_SOL,
+  maxTotalSol: config.AUTO_LAUNCH_MAX_TOTAL_SOL
 });
+
+// Panel edits stay inside this ceiling. The env defaults are well under it.
+const CAP_SOL_LIMIT = Math.max(
+  1000,
+  config.AUTO_LAUNCH_MAX_DEV_SOL,
+  config.AUTO_LAUNCH_MAX_SUB_SOL,
+  config.AUTO_LAUNCH_MAX_TOTAL_SOL
+);
 
 const DANGER_CHECK_IDS = new Set(['blacklist', 'rugHistory', 'rugcheck', 'serialDev', 'creatorFlags']);
 
@@ -73,21 +86,42 @@ function normalizeConfig(input = {}) {
     0,
     12
   );
+  const maxDevSol = finiteIn(
+    input.maxDevSol == null ? DEFAULT_CONFIG.maxDevSol : input.maxDevSol,
+    'maxDevSol',
+    0.000001,
+    CAP_SOL_LIMIT
+  );
+  const maxSubSol = finiteIn(
+    input.maxSubSol == null ? DEFAULT_CONFIG.maxSubSol : input.maxSubSol,
+    'maxSubSol',
+    0.000001,
+    CAP_SOL_LIMIT
+  );
+  const maxTotalSol = finiteIn(
+    input.maxTotalSol == null ? DEFAULT_CONFIG.maxTotalSol : input.maxTotalSol,
+    'maxTotalSol',
+    0.000001,
+    CAP_SOL_LIMIT
+  );
+  if (maxDevSol > maxTotalSol + 1e-9 || maxSubSol > maxTotalSol + 1e-9) {
+    throw new ValidationError('Master cap and per-sub cap must not exceed the overall per-launch cap');
+  }
   const subWalletBuySol = finiteIn(
     input.subWalletBuySol == null ? DEFAULT_CONFIG.subWalletBuySol : input.subWalletBuySol,
     'subWalletBuySol',
     subWalletCount > 0 ? 0.000001 : 0,
-    config.AUTO_LAUNCH_MAX_SUB_SOL
+    maxSubSol
   );
   const devBuySol = finiteIn(
     input.devBuySol == null ? DEFAULT_CONFIG.devBuySol : input.devBuySol,
     'devBuySol',
     0.000001,
-    config.AUTO_LAUNCH_MAX_DEV_SOL
+    maxDevSol
   );
   const traded = devBuySol + (subWalletCount * subWalletBuySol);
-  if (traded > config.AUTO_LAUNCH_MAX_TOTAL_SOL + 1e-9) {
-    throw new ValidationError(`Launch spend ${traded} SOL exceeds the auto-launch total cap of ${config.AUTO_LAUNCH_MAX_TOTAL_SOL} SOL`);
+  if (traded > maxTotalSol + 1e-9) {
+    throw new ValidationError(`Launch spend ${traded} SOL exceeds the auto-launch total cap of ${maxTotalSol} SOL`);
   }
   return {
     source: sourceRaw,
@@ -98,6 +132,9 @@ function normalizeConfig(input = {}) {
     devBuySol,
     subWalletCount,
     subWalletBuySol,
+    maxDevSol,
+    maxSubSol,
+    maxTotalSol,
     launchMode,
     minMcap: finiteIn(input.minMcap == null ? DEFAULT_CONFIG.minMcap : input.minMcap, 'minMcap', 0, 1e12),
     minLiquidity: finiteIn(input.minLiquidity == null ? DEFAULT_CONFIG.minLiquidity : input.minLiquidity, 'minLiquidity', 0, 1e12),
@@ -331,6 +368,149 @@ function armSimExitLadder({
   return { armed: Boolean(ladder && ladder.enabled === true), ladder, mint };
 }
 
+function roundSol(value) {
+  return Math.round(Number(value) * 1e9) / 1e9;
+}
+
+function capLimits(source) {
+  const row = source && typeof source === 'object' ? source : {};
+  return {
+    maxDevSol: Number.isFinite(Number(row.maxDevSol)) ? Number(row.maxDevSol) : config.AUTO_LAUNCH_MAX_DEV_SOL,
+    maxSubSol: Number.isFinite(Number(row.maxSubSol)) ? Number(row.maxSubSol) : config.AUTO_LAUNCH_MAX_SUB_SOL,
+    maxTotalSol: Number.isFinite(Number(row.maxTotalSol)) ? Number(row.maxTotalSol) : config.AUTO_LAUNCH_MAX_TOTAL_SOL
+  };
+}
+
+// Refuse. Never clamp. Caps are the panel values, which default to 2 / 2 / 5.
+function assertAutoLaunchCaps(spec, limits) {
+  const caps = capLimits(limits || spec);
+  const dev = Number(spec && spec.devBuySol);
+  const subs = Array.isArray(spec && spec.subWalletBuys) ? spec.subWalletBuys.map(amount => Number(amount) || 0) : [];
+  if (!(dev > 0)) {
+    throw new ValidationError('Live auto-launch refused: master buy must be greater than 0 SOL');
+  }
+  if (dev > caps.maxDevSol + 1e-9) {
+    throw new ValidationError(`Live auto-launch refused: master buy ${dev} SOL exceeds the ${caps.maxDevSol} SOL per-launch cap`);
+  }
+  subs.forEach((amount, index) => {
+    if (amount > caps.maxSubSol + 1e-9) {
+      throw new ValidationError(`Live auto-launch refused: sub-wallet #${index + 1} buy ${amount} SOL exceeds the ${caps.maxSubSol} SOL per-launch cap`);
+    }
+  });
+  const total = dev + subs.reduce((sum, amount) => sum + (amount > 0 ? amount : 0), 0);
+  if (total > caps.maxTotalSol + 1e-9) {
+    throw new ValidationError(`Live auto-launch refused: launch spend ${total} SOL exceeds the ${caps.maxTotalSol} SOL overall per-launch cap`);
+  }
+  return { devSol: dev, subSols: subs, totalSol: roundSol(total), ...caps };
+}
+
+function liveSpendNeed(spec, cfg = config) {
+  const dev = Number(spec && spec.devBuySol) || 0;
+  const subs = (Array.isArray(spec && spec.subWalletBuys) ? spec.subWalletBuys : []).map(amount => Number(amount) || 0);
+  const standard = spec && spec.launchMode === 'standard';
+  const tip = standard ? 0 : Number(cfg.DEFAULT_JITO_TIP) || 0;
+  const priority = standard ? (Number(cfg.PRIORITY_FEE_SOL) || 0) : 0;
+  const positive = subs.filter(amount => amount > 0).length;
+  const tipCount = !standard && tip > 0
+    ? bundleTipCount(1 + positive, { delayedSubs: false, subBuyCount: positive })
+    : 0;
+  return {
+    master: roundSol(dev + (tip * tipCount) + priority + 0.04),
+    subs: subs.map(amount => (amount > 0 ? roundSol(amount + 0.005) : 0))
+  };
+}
+
+function walletBook(deps) {
+  if (deps && typeof deps.walletAddresses === 'function') {
+    const book = deps.walletAddresses() || {};
+    return {
+      master: book.master ? String(book.master) : '',
+      subs: Array.isArray(book.subs) ? book.subs.map(address => String(address || '')) : []
+    };
+  }
+  return {
+    master: deps && typeof deps.masterAddress === 'function' ? String(deps.masterAddress() || '') : '',
+    subs: deps && typeof deps.subAddresses === 'function' ? (deps.subAddresses() || []).map(address => String(address || '')) : []
+  };
+}
+
+function leakedLaunchReason(addresses) {
+  const master = addresses && addresses.master ? String(addresses.master) : '';
+  if (master && isBlockedAddress(master)) return blockReason(master, 'launch');
+  const subs = Array.isArray(addresses && addresses.subs) ? addresses.subs : [];
+  for (let i = 0; i < subs.length; i += 1) {
+    if (subs[i] && isBlockedAddress(subs[i])) {
+      return `Sub-wallet #${i + 1}: ${blockReason(subs[i], 'launch')}`;
+    }
+  }
+  return null;
+}
+
+async function assessLaunchBalances(spec, deps) {
+  if (!deps || typeof deps.readBalances !== 'function') {
+    return { ok: false, reason: 'Live auto-launch refused: SOL balance pre-check is not configured' };
+  }
+  const need = liveSpendNeed(spec);
+  let book;
+  try {
+    book = await deps.readBalances();
+  } catch (err) {
+    return { ok: false, reason: `Live auto-launch refused: SOL balance pre-check failed: ${err.message}` };
+  }
+  const master = book && book.master ? book.master : {};
+  const masterSol = Number(master.sol);
+  if (!Number.isFinite(masterSol)) {
+    return { ok: false, reason: 'Live auto-launch refused: master SOL balance is unavailable' };
+  }
+  if (masterSol + 1e-9 < need.master) {
+    return { ok: false, reason: `Live auto-launch refused: master has ${masterSol} SOL and needs ${need.master} SOL before the launch is built` };
+  }
+  const subs = Array.isArray(book && book.subs) ? book.subs : [];
+  for (let i = 0; i < need.subs.length; i += 1) {
+    if (!(need.subs[i] > 0)) continue;
+    const row = subs[i] || {};
+    const sol = Number(row.sol);
+    if (!Number.isFinite(sol)) {
+      return { ok: false, reason: `Live auto-launch refused: sub-wallet #${i + 1} SOL balance is unavailable` };
+    }
+    if (sol + 1e-9 < need.subs[i]) {
+      return { ok: false, reason: `Live auto-launch refused: sub-wallet #${i + 1} has ${sol} SOL and needs ${need.subs[i]} SOL before the launch is built` };
+    }
+  }
+  return { ok: true, need };
+}
+
+// Read-only gates that must pass before a live auto-launch builds a transaction.
+async function liveAutoLaunchGates(spec, deps) {
+  if (!deps || typeof deps.walletAddresses !== 'function') {
+    return { ok: false, reason: 'Live auto-launch refused: wallet list is not configured' };
+  }
+  const leaked = leakedLaunchReason(walletBook(deps));
+  if (leaked) return { ok: false, reason: leaked };
+  let spend;
+  try {
+    spend = assertAutoLaunchCaps(spec, capLimits(spec));
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  if (typeof deps.assessReadiness !== 'function') {
+    return { ok: false, reason: 'Live auto-launch refused: live readiness check is not configured' };
+  }
+  let readiness;
+  try {
+    readiness = await deps.assessReadiness();
+  } catch (err) {
+    return { ok: false, reason: `Live auto-launch refused: readiness check failed: ${err.message}` };
+  }
+  const blockers = readiness && Array.isArray(readiness.blockers) ? readiness.blockers.filter(Boolean) : [];
+  if (!readiness || readiness.ready !== true || blockers.length) {
+    return { ok: false, reason: `Live auto-launch refused: ${blockers.join('; ') || 'readiness failed'}` };
+  }
+  const balances = await assessLaunchBalances(spec, deps);
+  if (!balances.ok) return { ok: false, reason: balances.reason };
+  return { ok: true, spend };
+}
+
 async function executeSimLaunch(spec, deps) {
   if (!deps || typeof deps.isSimulation !== 'function' || deps.isSimulation() !== true) {
     return { success: false, simulation: false, launched: false, status: LIVE_STATUS };
@@ -412,6 +592,159 @@ async function executeSimLaunch(spec, deps) {
   };
 }
 
+function liveExitNote(deps) {
+  const status = deps && typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null;
+  if (status && status.simulation === false && status.enabled === true) {
+    return {
+      armed: false,
+      reason: 'A live exit ladder is already enabled. Auto-launch left the position on that ladder and did not sell.'
+    };
+  }
+  return {
+    armed: false,
+    reason: 'Exit ladder is simulation-only, so this position was left for the manual trading desk'
+  };
+}
+
+// Same bundler entry as a manual live launch. simulationOnly stays false so
+// rebroadcast, confirmation, the launch lock, and Token-2022 handling run.
+// This function does not enable the exit ladder and does not sell.
+async function executeLiveLaunch(spec, deps) {
+  if (!deps || typeof deps.isSimulation !== 'function' || deps.isSimulation() !== false) {
+    return {
+      success: false,
+      simulation: true,
+      launched: false,
+      fatal: false,
+      reason: 'Live auto-launch refused: the desk is not in LIVE mode'
+    };
+  }
+  const gates = await liveAutoLaunchGates(spec, deps);
+  if (!gates.ok) {
+    return { success: false, simulation: false, launched: false, fatal: false, reason: gates.reason };
+  }
+  let release = () => {};
+  if (typeof deps.tryLaunchLock === 'function') {
+    const lock = deps.tryLaunchLock();
+    if (!lock || lock.ok === false) {
+      return {
+        success: false,
+        simulation: false,
+        launched: false,
+        fatal: false,
+        reason: (lock && lock.error) || 'Live auto-launch refused: a launch or trade is already running'
+      };
+    }
+    release = typeof lock.release === 'function' ? lock.release : release;
+  }
+  try {
+    const args = {
+      tokenName: spec.name,
+      tokenSymbol: spec.symbol,
+      tokenDescription: spec.description || '',
+      tokenMetadataUri: '',
+      devSolBuy: spec.devBuySol,
+      subWalletBuys: spec.subWalletBuys || [],
+      subWalletDelaySec: 0,
+      simulationOnly: false
+    };
+    const run = spec.launchMode === 'standard' ? deps.launchStandard : deps.launchBundle;
+    if (typeof run !== 'function') throw new ValidationError('Live launch path is not configured');
+    const result = await run(args);
+    if (!result || result.success !== true || result.simulation !== false || !result.mint) {
+      return {
+        success: false,
+        simulation: false,
+        launched: false,
+        fatal: true,
+        reason: (result && (result.error || result.reason)) || 'Live launch did not land'
+      };
+    }
+    const curveSol = Number(result.curveSol);
+    const priceSol = typeof deps.spotPrice === 'function'
+      ? deps.spotPrice(Number.isFinite(curveSol) ? curveSol : 0)
+      : null;
+    if (typeof deps.noteOwnLaunch === 'function') {
+      deps.noteOwnLaunch(result.mint, {
+        simulated: false,
+        curveSol: Number.isFinite(curveSol) ? curveSol : 0,
+        priceSol: Number.isFinite(Number(priceSol)) ? Number(priceSol) : null,
+        symbol: spec.symbol,
+        name: spec.name
+      });
+    }
+    const holdings = holdingsFromLaunch(result, {
+      master: typeof deps.masterAddress === 'function' ? deps.masterAddress() : null,
+      subs: typeof deps.subAddresses === 'function' ? deps.subAddresses() : []
+    });
+    if (typeof deps.setActiveToken === 'function') deps.setActiveToken(result.mint, holdings);
+    if (typeof deps.noteCurve === 'function') {
+      deps.noteCurve({
+        mint: result.mint,
+        priceSol: Number.isFinite(Number(priceSol)) ? Number(priceSol) : null,
+        realSol: Number.isFinite(curveSol) ? curveSol : 0,
+        complete: false,
+        simulated: false,
+        progressPct: Number.isFinite(Number(result.bondingProgressPct)) ? Number(result.bondingProgressPct) : 0
+      });
+    }
+    let exit = liveExitNote(deps);
+    if (typeof deps.attachLiveExit === 'function') {
+      try {
+        const attached = await Promise.resolve(deps.attachLiveExit({
+          mint: result.mint,
+          symbol: spec.symbol,
+          name: spec.name,
+          source: 'auto',
+          holdings
+        }));
+        if (attached && attached.attached) {
+          exit = {
+            armed: true,
+            reason: 'Live exit ladder is tracking this mint. It sells only while the desk is LIVE and the live ladder toggle is on.'
+          };
+        }
+      } catch (err) {
+        exit = { armed: false, reason: `Live exit ladder was not attached: ${err.message}` };
+      }
+    }
+    if (typeof deps.broadcast === 'function') {
+      deps.broadcast({
+        type: 'LAUNCH_SUCCESS',
+        payload: { ...result, simulation: false, autoLaunch: true }
+      });
+    }
+    return {
+      success: true,
+      simulation: false,
+      launched: true,
+      fatal: false,
+      mint: result.mint,
+      symbol: spec.symbol,
+      name: spec.name,
+      source: spec.source,
+      sourceMint: spec.sourceMint || null,
+      theme: spec.theme || null,
+      exitLadderArmed: exit.armed === true,
+      exitNote: exit.reason,
+      solSpent: gates.spend.totalSol,
+      curveSol: Number.isFinite(curveSol) ? curveSol : null,
+      launchMode: spec.launchMode
+    };
+  } catch (err) {
+    const fatal = !(err instanceof ValidationError);
+    return {
+      success: false,
+      simulation: false,
+      launched: false,
+      fatal,
+      reason: err.message || 'live launch failed'
+    };
+  } finally {
+    release();
+  }
+}
+
 function readStateFile(file) {
   try {
     if (!file || !fs.existsSync(file)) return null;
@@ -440,7 +773,9 @@ function createAutoLauncher(deps = {}) {
     alerts: [],
     lastDecision: null,
     timer: null,
-    inFlight: false
+    inFlight: false,
+    // In memory only. A restart and a saved state file both leave this off.
+    liveArmed: false
   };
   const stateFile = deps.stateFile || null;
 
@@ -513,11 +848,18 @@ function createAutoLauncher(deps = {}) {
     state.lastDecision = state.decisions.length ? state.decisions[state.decisions.length - 1] : null;
     state.running = false;
     state.timer = null;
+    state.liveArmed = false;
   }
 
-  function cooldownRemainingMs(at) {
-    if (!state.launches.length) return 0;
-    const last = Number(state.launches[state.launches.length - 1].at);
+  function cadenceRows(sim) {
+    if (sim) return state.launches.filter(row => row && row.simulation !== false);
+    return state.launches.filter(row => row && row.simulation === false);
+  }
+
+  function cooldownRemainingMs(at, rows) {
+    const list = rows || cadenceRows(isSimulation());
+    if (!list.length) return 0;
+    const last = Number(list[list.length - 1].at);
     return Math.max(0, last + state.config.cooldownMinutes * 60 * 1000 - at);
   }
 
@@ -525,23 +867,43 @@ function createAutoLauncher(deps = {}) {
     const at = now();
     const sim = isSimulation();
     const todayCount = state.launches.filter(row => utcDay(row.at) === utcDay(at)).length;
+    const todayLive = state.launches.filter(row => row && row.simulation === false && utcDay(row.at) === utcDay(at));
+    const todayLiveSol = roundSol(todayLive.reduce((sum, row) => sum + (Number(row.solSpent) || 0), 0));
     const remain = cooldownRemainingMs(at);
+    const armed = sim !== true && state.liveArmed === true;
     let status = 'Stopped';
-    if (!sim) status = LIVE_STATUS;
+    if (!sim && !armed) status = LIVE_STATUS;
     else if (state.lastDecision && state.lastDecision.reason) status = state.lastDecision.reason;
+    else if (armed) status = 'LIVE auto-launch armed';
     else if (state.running) status = 'Running in simulation';
+    const subCount = Math.max(0, Number(state.config.subWalletCount) || 0);
+    const perSub = Number(state.config.subWalletBuySol) || 0;
+    const devSol = Number(state.config.devBuySol) || 0;
     return {
       running: state.running,
       simulation: sim,
       mode: sim ? 'sim' : 'live',
+      liveArmed: armed,
       status,
       config: { ...state.config },
       spendLimits: {
-        maxDevSol: config.AUTO_LAUNCH_MAX_DEV_SOL,
-        maxSubSol: config.AUTO_LAUNCH_MAX_SUB_SOL,
-        maxTotalSol: config.AUTO_LAUNCH_MAX_TOTAL_SOL
+        maxDevSol: state.config.maxDevSol,
+        maxSubSol: state.config.maxSubSol,
+        maxTotalSol: state.config.maxTotalSol
+      },
+      spend: {
+        devSol,
+        subSol: perSub,
+        subCount,
+        totalSol: roundSol(devSol + (subCount * perSub)),
+        maxDevSol: state.config.maxDevSol,
+        maxSubSol: state.config.maxSubSol,
+        maxTotalSol: state.config.maxTotalSol,
+        todayLiveSol
       },
       todayCount,
+      todayLiveCount: todayLive.length,
+      todayLiveSol,
       maxLaunchesPerDay: state.config.maxLaunchesPerDay,
       cooldownRemainingMs: remain,
       cooldownRemainingSec: Math.ceil(remain / 1000),
@@ -568,9 +930,14 @@ function createAutoLauncher(deps = {}) {
       name: decision.name || null,
       mint: decision.mint || null,
       skips: Array.isArray(decision.skips) ? decision.skips.slice(0, 12) : [],
-      exitLadderArmed: decision.exitLadderArmed === true
+      exitLadderArmed: decision.exitLadderArmed === true,
+      disarmed: decision.disarmed === true,
+      simulation: decision.simulation === false ? false : undefined
     };
-    if (!isSimulation()) row.status = LIVE_STATUS;
+    // Disarmed live mode keeps the historical alert status. Armed refusals keep their reason.
+    if (!isSimulation() && state.liveArmed !== true && decision.disarmed !== true && decision.launched !== true && decision.action === 'alert') {
+      row.status = LIVE_STATUS;
+    }
     state.lastDecision = row;
     state.decisions.push(row);
     if (state.decisions.length > 40) state.decisions.splice(0, state.decisions.length - 40);
@@ -578,7 +945,8 @@ function createAutoLauncher(deps = {}) {
       state.alerts.push(row);
       if (state.alerts.length > 20) state.alerts.splice(0, state.alerts.length - 20);
     }
-    if (row.launched && row.mint && isSimulation()) {
+    const liveLaunch = row.launched === true && decision.simulation === false && isSimulation() !== true;
+    if (row.launched && row.mint && (isSimulation() || liveLaunch)) {
       const launchRow = {
         at: row.at,
         mint: row.mint,
@@ -590,17 +958,21 @@ function createAutoLauncher(deps = {}) {
         description: decision.description || '',
         image: decision.image || null,
         imageFile: decision.imageFile || null,
-        exitLadderArmed: row.exitLadderArmed,
-        simulation: true,
+        exitLadderArmed: liveLaunch ? false : row.exitLadderArmed,
+        simulation: liveLaunch ? false : true,
+        solSpent: liveLaunch ? (Number(decision.solSpent) || 0) : null,
+        exitNote: liveLaunch ? (decision.exitNote || null) : null,
         launchMode: state.config.launchMode
       };
-      const preview = storablePreview(buildSocialsPreview(launchRow));
-      launchRow.image = preview.image;
-      launchRow.description = preview.description;
-      launchRow.socialsPreview = preview;
-      if (launchRow.imageFile && typeof launchRow.image === 'string' && launchRow.image.length > 60000) {
-        launchRow.image = null;
-        if (launchRow.socialsPreview) launchRow.socialsPreview.image = null;
+      if (!liveLaunch) {
+        const preview = storablePreview(buildSocialsPreview(launchRow));
+        launchRow.image = preview.image;
+        launchRow.description = preview.description;
+        launchRow.socialsPreview = preview;
+        if (launchRow.imageFile && typeof launchRow.image === 'string' && launchRow.image.length > 60000) {
+          launchRow.image = null;
+          if (launchRow.socialsPreview) launchRow.socialsPreview.image = null;
+        }
       }
       state.launches.push(launchRow);
       if (decision.fromBrief && decision.briefConceptId) {
@@ -609,6 +981,9 @@ function createAutoLauncher(deps = {}) {
       if (state.launches.length > 50) state.launches.splice(0, state.launches.length - 50);
     }
     persist();
+    if (typeof deps.onDecision === 'function') {
+      try { deps.onDecision(row); } catch (err) { /* a log failure must not change the decision */ }
+    }
     return row;
   }
 
@@ -628,7 +1003,10 @@ function createAutoLauncher(deps = {}) {
       ...metadata,
       devBuySol: state.config.devBuySol,
       subWalletBuys: subBuys(),
-      launchMode: state.config.launchMode
+      launchMode: state.config.launchMode,
+      maxDevSol: state.config.maxDevSol,
+      maxSubSol: state.config.maxSubSol,
+      maxTotalSol: state.config.maxTotalSol
     };
   }
 
@@ -830,14 +1208,125 @@ function createAutoLauncher(deps = {}) {
     return { spec: null, skips, reason: parts.join('; ') || 'no candidate' };
   }
 
+  function candidateFields(spec, skips) {
+    return {
+      source: spec.source,
+      sourceMint: spec.sourceMint,
+      theme: spec.theme,
+      symbol: spec.symbol,
+      name: spec.name,
+      skips
+    };
+  }
+
+  async function runLiveCycle(spec, skips) {
+    const fields = candidateFields(spec, skips);
+    if (isSimulation() !== false || state.liveArmed !== true) {
+      state.liveArmed = false;
+      return commit({
+        action: 'alert',
+        reason: LIVE_STATUS,
+        status: LIVE_STATUS,
+        launched: false,
+        ...fields
+      });
+    }
+    const gates = await liveAutoLaunchGates(spec, deps);
+    if (!gates.ok) {
+      return commit({
+        action: 'skip',
+        reason: gates.reason,
+        status: gates.reason,
+        launched: false,
+        ...fields
+      });
+    }
+    if (isSimulation() !== false || state.liveArmed !== true) {
+      state.liveArmed = false;
+      return commit({
+        action: 'alert',
+        reason: LIVE_STATUS,
+        status: LIVE_STATUS,
+        launched: false,
+        ...fields
+      });
+    }
+    let out;
+    try {
+      if (typeof deps.launchLive !== 'function') {
+        throw new Error('Live launch path is not configured');
+      }
+      out = await deps.launchLive(spec);
+    } catch (err) {
+      state.liveArmed = false;
+      const reason = `Live auto-launch failed and was disarmed: ${err.message || 'live launch failed'}`;
+      return commit({
+        action: 'skip',
+        reason,
+        status: reason,
+        launched: false,
+        disarmed: true,
+        ...fields
+      });
+    }
+    if (!out || out.success !== true || out.launched !== true || out.simulation !== false || !out.mint) {
+      const fatal = !out || out.fatal !== false;
+      if (fatal) state.liveArmed = false;
+      const why = (out && (out.reason || out.error)) || 'live launch failed';
+      const reason = fatal ? `Live auto-launch failed and was disarmed: ${why}` : why;
+      return commit({
+        action: 'skip',
+        reason,
+        status: reason,
+        launched: false,
+        disarmed: fatal,
+        ...fields
+      });
+    }
+    return commit({
+      action: 'launch',
+      reason: `Live ${out.source || spec.source} launch`,
+      status: 'Live launch',
+      launched: true,
+      simulation: false,
+      solSpent: out.solSpent,
+      exitNote: out.exitNote,
+      source: out.source || spec.source,
+      sourceMint: out.sourceMint || spec.sourceMint,
+      theme: out.theme || spec.theme,
+      symbol: out.symbol || spec.symbol,
+      name: out.name || spec.name,
+      mint: out.mint,
+      description: spec.description || '',
+      image: spec.image || null,
+      imageFile: spec.imageFile || null,
+      fromBrief: spec.fromBrief === true,
+      briefConceptId: spec.briefConceptId || null,
+      exitLadderArmed: out.exitLadderArmed === true,
+      skips
+    });
+  }
+
   async function cycle(manual, options = {}) {
     const sim = isSimulation();
-    const cadenceOptions = { bypassCooldown: options.bypassCooldown === true };
-    if (!manual && !state.running) {
-      return commit({ action: 'skip', reason: 'stopped', launched: false, status: sim ? 'Stopped' : LIVE_STATUS });
+    if (sim && state.liveArmed) {
+      state.liveArmed = false;
+      commit({
+        action: 'disarm',
+        reason: 'LIVE auto-launch disarmed: mode switched to simulation',
+        status: 'Disarmed',
+        launched: false,
+        disarmed: true
+      });
     }
-    if (sim) {
-      const blocked = cadenceBlock(state.config, state.launches, now(), cadenceOptions);
+    const armed = isSimulation() !== true && state.liveArmed === true;
+    const cadenceOptions = { bypassCooldown: options.bypassCooldown === true };
+    const idleStatus = sim || armed ? 'Stopped' : LIVE_STATUS;
+    if (!manual && !state.running) {
+      return commit({ action: 'skip', reason: 'stopped', launched: false, status: idleStatus });
+    }
+    if (sim || armed) {
+      const blocked = cadenceBlock(state.config, cadenceRows(sim), now(), cadenceOptions);
       if (blocked) return commit({ action: 'skip', reason: blocked, launched: false, status: blocked });
     }
     const selected = await selectCandidate(recentSets(now()));
@@ -846,44 +1335,28 @@ function createAutoLauncher(deps = {}) {
         action: 'skip',
         reason: selected.reason,
         launched: false,
-        status: sim ? selected.reason : LIVE_STATUS,
+        status: (sim || armed) ? selected.reason : LIVE_STATUS,
         skips: selected.skips
       });
     }
     if (!manual && !state.running) {
-      return commit({ action: 'skip', reason: 'stopped', launched: false, status: sim ? 'Stopped' : LIVE_STATUS, skips: selected.skips });
+      return commit({ action: 'skip', reason: 'stopped', launched: false, status: idleStatus, skips: selected.skips });
     }
-    if (isSimulation() !== true) {
+    if (isSimulation() !== true && state.liveArmed !== true) {
       return commit({
         action: 'alert',
         reason: LIVE_STATUS,
         status: LIVE_STATUS,
         launched: false,
-        source: selected.spec.source,
-        sourceMint: selected.spec.sourceMint,
-        theme: selected.spec.theme,
-        symbol: selected.spec.symbol,
-        name: selected.spec.name,
-        skips: selected.skips
+        ...candidateFields(selected.spec, selected.skips)
       });
     }
-    const blockedAgain = cadenceBlock(state.config, state.launches, now(), cadenceOptions);
+    const blockedAgain = cadenceBlock(state.config, cadenceRows(isSimulation()), now(), cadenceOptions);
     if (blockedAgain) {
       return commit({ action: 'skip', reason: blockedAgain, launched: false, status: blockedAgain, skips: selected.skips });
     }
     if (isSimulation() !== true) {
-      return commit({
-        action: 'alert',
-        reason: LIVE_STATUS,
-        status: LIVE_STATUS,
-        launched: false,
-        source: selected.spec.source,
-        sourceMint: selected.spec.sourceMint,
-        theme: selected.spec.theme,
-        symbol: selected.spec.symbol,
-        name: selected.spec.name,
-        skips: selected.skips
-      });
+      return runLiveCycle(selected.spec, selected.skips);
     }
     let out;
     try {
@@ -894,39 +1367,25 @@ function createAutoLauncher(deps = {}) {
         reason: err.message || 'sim launch failed',
         launched: false,
         status: err.message || 'sim launch failed',
-        source: selected.spec.source,
-        sourceMint: selected.spec.sourceMint,
-        theme: selected.spec.theme,
-        symbol: selected.spec.symbol,
-        name: selected.spec.name,
-        skips: selected.skips
+        ...candidateFields(selected.spec, selected.skips)
       });
     }
     if (isSimulation() !== true || !out || out.simulation !== true || out.success !== true || out.launched !== true) {
       if (isSimulation() !== true) {
+        state.liveArmed = false;
         return commit({
           action: 'alert',
           reason: LIVE_STATUS,
           status: LIVE_STATUS,
           launched: false,
-          source: selected.spec.source,
-          sourceMint: selected.spec.sourceMint,
-          theme: selected.spec.theme,
-          symbol: selected.spec.symbol,
-          name: selected.spec.name,
-          skips: selected.skips
+          ...candidateFields(selected.spec, selected.skips)
         });
       }
       return commit({
         action: 'skip',
         reason: (out && (out.error || out.reason)) || 'sim launch failed',
         launched: false,
-        source: selected.spec.source,
-        sourceMint: selected.spec.sourceMint,
-        theme: selected.spec.theme,
-        symbol: selected.spec.symbol,
-        name: selected.spec.name,
-        skips: selected.skips
+        ...candidateFields(selected.spec, selected.skips)
       });
     }
     return commit({
@@ -986,6 +1445,47 @@ function createAutoLauncher(deps = {}) {
     state.config = normalizeConfig({ ...state.config, ...(patch || {}) });
     persist();
     if (state.running) schedule();
+    return snapshot();
+  }
+
+  function setLiveArmed(armed, options = {}) {
+    if (armed !== true && armed !== false) {
+      const err = new ValidationError('armed must be true or false');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (armed !== true) {
+      state.liveArmed = false;
+      return snapshot();
+    }
+    if (!options || options.confirm !== true) {
+      const err = new ValidationError('Arming LIVE auto-launch requires confirm: true');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (isSimulation() !== false) {
+      const err = new ValidationError('LIVE auto-launch can only be armed while the desk is in LIVE mode');
+      err.statusCode = 400;
+      throw err;
+    }
+    state.liveArmed = true;
+    if (typeof deps.onLiveArm === 'function') {
+      try { deps.onLiveArm(); } catch (err) { /* arming the launch loop still succeeds */ }
+    }
+    return snapshot();
+  }
+
+  function noteSimulationMode(simulation) {
+    if (simulation === true && state.liveArmed) {
+      state.liveArmed = false;
+      return commit({
+        action: 'disarm',
+        reason: 'LIVE auto-launch disarmed: mode switched to simulation',
+        status: 'Disarmed',
+        launched: false,
+        disarmed: true
+      });
+    }
     return snapshot();
   }
 
@@ -1113,6 +1613,8 @@ function createAutoLauncher(deps = {}) {
   return {
     snapshot,
     updateConfig,
+    setLiveArmed,
+    noteSimulationMode,
     start,
     stop,
     runOnce,
@@ -1212,7 +1714,9 @@ module.exports = {
   buildVampMetadata,
   holdingsFromLaunch,
   armSimExitLadder,
+  assertAutoLaunchCaps,
   executeSimLaunch,
+  executeLiveLaunch,
   createAutoLauncher,
   attachLaunchpadRoutes,
   attachMetaBriefRoutes
