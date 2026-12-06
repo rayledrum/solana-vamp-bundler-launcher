@@ -9,6 +9,7 @@ const { bondingProgress, DEFAULT_GLOBAL } = require('./bondingCurve');
 const config = require('./config');
 const { createStore } = require('./research/store');
 const { pumpUrl, fetchPumpJson, fetchPumpCoin, fetchCreatedCoins, isPumpFrontendUrl, hostOf } = require('./pumpApi');
+const { readMintMetadata } = require('./tokenMetadata');
 const { linkSerialDevs } = require('./research/serialDev');
 const { assessMint } = require('./research/bleedExit');
 const { ValidationError } = require('./validation');
@@ -17,11 +18,11 @@ const DATA_DIR = path.join(__dirname, '..', 'data');
 const DEFAULT_BLACKLIST = path.join(DATA_DIR, 'dev-blacklist.json');
 const DEFAULT_LAUNCHED = path.join(DATA_DIR, 'launched-mints.json');
 function pumpCoinUrl(mint) {
-  return pumpUrl(`/coins/${encodeURIComponent(mint)}`);
+  return pumpUrl(`/coins/search-unrestricted?searchTerm=${encodeURIComponent(mint)}&offset=0&limit=10&includeNsfw=true`);
 }
 
 function pumpUserUrl(creator, offset) {
-  return pumpUrl(`/coins/user-created-coins/${encodeURIComponent(creator)}?offset=${offset}&limit=50&includeNsfw=false`);
+  return pumpUrl(`/coins/search-unrestricted?creator=${encodeURIComponent(creator)}&offset=${offset}&limit=50&includeNsfw=false&sort=created_timestamp&order=DESC&program=pump`);
 }
 const RUGCHECK = 'https://api.rugcheck.xyz/v1/tokens/';
 
@@ -912,33 +913,25 @@ function createSafetyChecks(options = {}) {
 
     let creator = (coin && coin.creator) || (rug && (rug.creator || rug.creatorAddress)) || null;
     let coins = null;
-    let emptyCreatorIndex = false;
-    if (creator) {
-      coins = [];
+    async function loadCreatedCoins(address) {
+      const collected = [];
       try {
         for (let offset = 0; offset < 250; offset += 50) {
-          const page = await fetchCreatedCoins(creator, offset, { fetch: pumpFetch });
+          const page = await fetchCreatedCoins(address, offset, { fetch: pumpFetch });
           const rows = Array.isArray(page) ? page : (page && Array.isArray(page.coins) ? page.coins : null);
-          if (!rows) {
-            coins = null;
-            break;
-          }
-          if (!rows.length) {
-            emptyCreatorIndex = coins.length === 0;
-            break;
-          }
-          coins.push(...rows);
+          if (!rows) return null;
+          if (!rows.length) return collected.length ? collected : { emptyIndex: true };
+          collected.push(...rows);
           if (rows.length < 50) break;
         }
       } catch (err) {
-        coins = null;
+        return null;
       }
+      return collected;
     }
-    if ((!coins || !coins.length) && rug && Array.isArray(rug.creatorTokens) && rug.creatorTokens.length) {
+    if (creator) coins = await loadCreatedCoins(creator);
+    if ((!coins || !coins.length || coins.emptyIndex) && rug && Array.isArray(rug.creatorTokens) && rug.creatorTokens.length) {
       coins = rug.creatorTokens;
-      emptyCreatorIndex = false;
-    } else if (emptyCreatorIndex) {
-      coins = { emptyIndex: true };
     }
 
     let authorities = await readAuthorities(key);
@@ -947,9 +940,28 @@ function createSafetyChecks(options = {}) {
     if (!holders) holders = holdersFromRug(rug);
     if (holders && rug && num(rug.totalHolders) != null) holders.holderCount = rug.totalHolders;
     const curve = await readCurve(key);
-    if (!creator && curve && curve.creator) creator = curve.creator;
+    if (!creator && curve && curve.creator) {
+      creator = curve.creator;
+      if (coins == null) coins = await loadCreatedCoins(creator);
+    }
+    if (connection && (!coin || (!coin.name && !coin.symbol))) {
+      try {
+        const meta = await readMintMetadata(connection, key);
+        if (meta && (meta.name || meta.symbol)) {
+          coin = {
+            ...(coin || {}),
+            mint: (coin && coin.mint) || key,
+            name: (coin && coin.name) || meta.name || null,
+            symbol: (coin && coin.symbol) || meta.symbol || null
+          };
+        }
+      } catch (err) { /* on-chain metadata is optional when Pump and Dex both miss */ }
+    }
+    if ((!coin || !coin.creator) && curve && curve.creator) {
+      coin = { ...(coin || {}), mint: (coin && coin.mint) || key, creator: (coin && coin.creator) || curve.creator };
+    }
     if ((!coin || coin.created_timestamp == null) && dex && dex.pairCreatedAt) {
-      coin = { ...(coin || {}), created_timestamp: dex.pairCreatedAt, usd_market_cap: coin && coin.usd_market_cap != null ? coin.usd_market_cap : dex.marketCap, name: (coin && coin.name) || (dex.baseToken && dex.baseToken.name) || null, creator: (coin && coin.creator) || creator };
+      coin = { ...(coin || {}), created_timestamp: dex.pairCreatedAt, usd_market_cap: coin && coin.usd_market_cap != null ? coin.usd_market_cap : dex.marketCap, name: (coin && coin.name) || (dex.baseToken && dex.baseToken.name) || null, symbol: (coin && coin.symbol) || (dex.baseToken && dex.baseToken.symbol) || null, creator: (coin && coin.creator) || creator };
     }
     if (coins == null && rug && Array.isArray(rug.creatorTokens)) {
       coins = rug.creatorTokens.length ? rug.creatorTokens : { emptyIndex: true };
@@ -1073,9 +1085,15 @@ function createSafetyChecks(options = {}) {
 
     const summary = overallFromChecks(checks);
     const ours = isOwnLaunch(key);
+    const coinDataAvailable = Boolean(coin && (
+      coin.name || coin.symbol || coin.creator || coin.created_timestamp != null || coin.usd_market_cap != null || coin.image_uri
+    ));
+    const devHistoryAvailable = Array.isArray(coins);
     const row = {
       mint: key,
       ownLaunch: ours,
+      coinDataAvailable,
+      devHistoryAvailable,
       label: ours ? 'Own launch' : null,
       checkedAt: Date.now(),
       overall: summary.overall,

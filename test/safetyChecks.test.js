@@ -190,4 +190,66 @@ test('a Token-2022 permanent delegate is reported from the mint account', async 
   assert.match(authorities.reason, /permanent delegate/);
   assert.equal(row.checks.find(item => item.id === 'rugcheck').status, 'unknown');
   assert.equal(row.blacklisted, false);
+  assert.equal(row.coinDataAvailable, false);
+  assert.equal(row.devHistoryAvailable, false);
+});
+
+test('missing pump coin and dev history fail closed only for live auto-launch', async () => {
+  const { safetyBlockReason, assessTrackedMint } = require('../src/autoLauncher');
+  const dir = tempDir();
+  const mint = Keypair.generate().publicKey.toBase58();
+  const api = createSafetyChecks({
+    blacklistFile: path.join(dir, 'dev-blacklist.json'),
+    launchedFile: path.join(dir, 'launched-mints.json'),
+    minIntervalMs: 0,
+    connection: null,
+    async fetchJson() {
+      const err = new Error('HTTP 404 from frontend-api-v3.pump.fun');
+      err.status = 404;
+      throw err;
+    }
+  });
+  const report = await api.report(mint);
+  assert.equal(report.coinDataAvailable, false);
+  assert.equal(report.devHistoryAvailable, false);
+  assert.equal(safetyBlockReason(report), null);
+  const refused = await assessTrackedMint(api, mint, { live: true });
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /coin data and dev history unavailable; live auto-launch refused/);
+  const allowed = await assessTrackedMint({
+    report: async () => report
+  }, mint, { live: false });
+  assert.equal(allowed.ok, true);
+});
+
+test('a pump search hit and a creator list count as coin data and dev history', async () => {
+  const { safetyBlockReason } = require('../src/autoLauncher');
+  const dir = tempDir();
+  const mint = Keypair.generate().publicKey.toBase58();
+  const creator = Keypair.generate().publicKey.toBase58();
+  const api = createSafetyChecks({
+    blacklistFile: path.join(dir, 'dev-blacklist.json'),
+    launchedFile: path.join(dir, 'launched-mints.json'),
+    minIntervalMs: 0,
+    connection: null,
+    async fetchJson(url) {
+      const value = String(url);
+      if (value.includes('rugcheck')) return { score_normalised: 1, risks: [], creator };
+      if (value.includes('creator=')) {
+        return [{ mint, creator, name: 'Named', symbol: 'N', usd_market_cap: 2000, ath_market_cap: 2000, complete: false, created_timestamp: Date.now() - 3_600_000 }];
+      }
+      if (value.includes('search-unrestricted') || value.includes('/coins/')) {
+        return { mint, creator, name: 'Named', symbol: 'N', usd_market_cap: 2000, created_timestamp: Date.now() - 3_600_000 };
+      }
+      if (value.includes('dex')) return { pairs: [] };
+      const err = new Error('HTTP 404 from frontend-api-v3.pump.fun');
+      err.status = 404;
+      throw err;
+    }
+  });
+  const report = await api.report(mint);
+  assert.equal(report.coinDataAvailable, true);
+  assert.equal(report.devHistoryAvailable, true);
+  assert.equal(report.creator, creator);
+  assert.equal(safetyBlockReason(report, { live: true }), null);
 });

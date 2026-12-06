@@ -121,6 +121,20 @@ describe('auto-launch simulation loop', { concurrency: false }, () => {
       overall: 'green',
       checks: [{ id: 'rugHistory', status: 'green', reason: 'clean' }]
     }), null);
+    const missing = {
+      blacklisted: false,
+      overall: 'green',
+      coinDataAvailable: false,
+      devHistoryAvailable: false,
+      checks: [
+        { id: 'devCoins', status: 'unknown', reason: 'Creator coin list was not read' },
+        { id: 'rugHistory', status: 'unknown', reason: 'Prior coins were not read' }
+      ]
+    };
+    assert.equal(safetyBlockReason(missing), null);
+    assert.equal(safetyBlockReason(missing, { live: true }), 'coin data and dev history unavailable; live auto-launch refused');
+    assert.equal(safetyBlockReason({ ...missing, coinDataAvailable: true }, { live: true }), 'dev history unavailable; live auto-launch refused');
+    assert.equal(safetyBlockReason({ ...missing, devHistoryAvailable: true }, { live: true }), 'coin data unavailable; live auto-launch refused');
   });
 
   test('tracked-mint assessment uses blacklist, flags, and the safety report', async () => {
@@ -143,6 +157,51 @@ describe('auto-launch simulation loop', { concurrency: false }, () => {
     assert.match((await assessTrackedMint(safety, 'rug')).reason, /90%/);
     assert.equal((await assessTrackedMint(safety, 'clean')).ok, true);
     assert.deepEqual(reports, ['rug', 'clean']);
+    const unavailable = {
+      report: async () => ({
+        blacklisted: false,
+        overall: 'green',
+        coinDataAvailable: false,
+        devHistoryAvailable: false,
+        checks: [{ id: 'rugHistory', status: 'unknown', reason: 'Prior coins were not read' }]
+      })
+    };
+    const refused = await assessTrackedMint(unavailable, 'MintLive', { live: true });
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /coin data and dev history unavailable; live auto-launch refused/);
+    assert.equal((await assessTrackedMint(unavailable, 'MintLive', { live: false })).ok, true);
+  });
+
+  test('live auto-launch records the fail-closed reason and does not launch', async () => {
+    const logs = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-live-refuse-'));
+    const bot = createAutoLauncher({
+      isSimulation: () => false,
+      now: () => T0,
+      stateFile: path.join(dir, 'state.json'),
+      metaBriefFile: path.join(dir, 'brief.json'),
+      listVampCandidates: async () => [goodToken('MintLive', { name: 'Live', symbol: 'LIVE' })],
+      assessMint: (mint) => assessTrackedMint({
+        report: async () => ({
+          blacklisted: false,
+          overall: 'green',
+          coinDataAvailable: false,
+          devHistoryAvailable: true,
+          checks: [{ id: 'age', status: 'unknown', reason: 'Creation time was not found' }]
+        })
+      }, mint, { live: true }),
+      loadMeta: async () => ({ windows: { '1h': [] } }),
+      launchLive: async () => { throw new Error('should not launch'); },
+      launchSim: async () => { throw new Error('should not sim launch'); },
+      onDecision: (row) => logs.push(`${row.action}: ${row.reason}`)
+    });
+    bot.setLiveArmed(true, { confirm: true });
+    bot.updateConfig({ source: 'vamp', minMcap: 1000, minLiquidity: 1000, minVolume: 1000, cooldownMinutes: 1 });
+    const decision = await bot.runOnce({ manual: true });
+    assert.equal(decision.launched, false);
+    assert.match(decision.reason, /coin data unavailable; live auto-launch refused/);
+    assert.match(logs.join('\n'), /coin data unavailable; live auto-launch refused/);
+    assert.equal(bot.snapshot().lastDecision.launched, false);
   });
 
   test('meta theme stays quiet below the score and launches only above it', () => {

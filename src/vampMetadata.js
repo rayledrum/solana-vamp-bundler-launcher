@@ -122,8 +122,24 @@ async function collectVampMetadata(mint, deps) {
   const get = deps && deps.get;
   const parts = [];
   try {
-    const response = await readJson(get, `https://frontend-api-v3.pump.fun/coins/${mint}`);
-    parts.push(fromPumpCoin(response));
+    const encoded = encodeURIComponent(mint);
+    const urls = [
+      `https://frontend-api-v3.pump.fun/coins/search-unrestricted?searchTerm=${encoded}&offset=0&limit=10&includeNsfw=true`,
+      `https://frontend-api-v3.pump.fun/coins/${encoded}`
+    ];
+    let part = blankPart();
+    for (const url of urls) {
+      try {
+        const response = await readJson(get, url);
+        const rows = Array.isArray(response) ? response : (response && Array.isArray(response.coins) ? response.coins : null);
+        const coin = rows ? rows.find(row => row && row.mint === mint) : response;
+        if (coin && (coin.name || coin.symbol || coin.image_uri || coin.description || coin.twitter)) {
+          part = fromPumpCoin(coin);
+          break;
+        }
+      } catch (err) { /* the next pump URL, then Dex and on-chain metadata */ }
+    }
+    parts.push(part);
   } catch (err) {
     parts.push(blankPart());
   }
