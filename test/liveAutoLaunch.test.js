@@ -77,6 +77,7 @@ function launcher(overrides = {}) {
     },
     spotPrice: () => 0.00000003,
     tryLaunchLock: () => ({ ok: true, release() {} }),
+    uploadMetadata: async () => ({ metadataUri: 'https://ipfs.io/ipfs/live-meta-test' }),
     launchBundle: async (args) => {
       bundleCalls.push(args);
       if (overrides.failBundle) throw new Error(overrides.failBundle);

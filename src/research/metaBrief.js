@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { optionalSocialUrl } = require('../launchMetadata');
 
 const MAX_CONCEPTS = 12;
 const DEFAULT_TTL_MS = 3 * 60 * 60 * 1000;
@@ -64,6 +65,9 @@ function normalizeBrief(input, now = Date.now()) {
       description: cleanLine(row.description, 180),
       imagePath: cleanLine(row.imagePath, 240) || null,
       imageUrl: httpsConceptUrl(row.imageUrl),
+      twitter: optionalSocialUrl('twitter', row.twitter),
+      telegram: optionalSocialUrl('telegram', row.telegram),
+      website: optionalSocialUrl('website', row.website),
       status,
       used: row.used === true,
       launchedAt: status === 'launched' && row.launchedAt ? String(row.launchedAt) : (row.launchedAt ? String(row.launchedAt) : null),
@@ -125,7 +129,10 @@ function publicConcept(row) {
     status: row.status === 'launched' ? 'launched' : (row.status === 'staged' ? 'staged' : 'queued'),
     mint: row.mint || null,
     imagePath: row.imagePath || null,
-    imageUrl: row.imageUrl || null
+    imageUrl: row.imageUrl || null,
+    twitter: row.twitter || '',
+    telegram: row.telegram || '',
+    website: row.website || ''
   };
 }
 

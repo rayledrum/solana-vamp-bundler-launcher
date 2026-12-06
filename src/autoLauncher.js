@@ -1,10 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const { Keypair } = require('@solana/web3.js');
 const config = require('./config');
 const { ValidationError, bundleTipCount } = require('./validation');
 const { isBlockedAddress, blockReason } = require('./walletBlocklist');
 const { freshState } = require('./research/exitLadder');
-const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow } = require('./socialsPreview');
+const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow, publicAttached, buildLiveXPost } = require('./socialsPreview');
+const { socialSetting, prepareLiveMetadata, resolveLaunchImage, isHttpsUri } = require('./launchMetadata');
+const { renderCoinPage } = require('./coinSite');
 const { topRisingCluster } = require('./research/metaSummary');
 const { readConceptImage } = require('./safeImage');
 const {
@@ -43,7 +46,14 @@ const DEFAULT_CONFIG = Object.freeze({
   // Defaults match AUTO_LAUNCH_MAX_* (2 / 2 / 5). The panel can edit them.
   maxDevSol: config.AUTO_LAUNCH_MAX_DEV_SOL,
   maxSubSol: config.AUTO_LAUNCH_MAX_SUB_SOL,
-  maxTotalSol: config.AUTO_LAUNCH_MAX_TOTAL_SOL
+  maxTotalSol: config.AUTO_LAUNCH_MAX_TOTAL_SOL,
+  defaultXUrl: '',
+  defaultTelegramUrl: '',
+  defaultWebsiteUrl: '',
+  autoPostX: false,
+  maxXPostsPerDay: 4,
+  autoCreateWebsite: false,
+  requireWebsite: false
 });
 
 // Panel edits stay inside this ceiling. The env defaults are well under it.
@@ -68,6 +78,27 @@ function integerIn(value, name, min, max) {
   const parsed = finiteIn(value, name, min, max);
   if (!Number.isInteger(parsed)) throw new ValidationError(`${name} must be an integer`);
   return parsed;
+}
+
+function flag(value, name, fallback) {
+  if (value == null || value === '') return fallback;
+  if (value === true || value === 'true' || value === 1 || value === '1') return true;
+  if (value === false || value === 'false' || value === 0 || value === '0') return false;
+  throw new ValidationError(`${name} must be true or false`);
+}
+
+function clean(deps, message) {
+  const text = String(message || '');
+  return deps && typeof deps.redact === 'function' ? deps.redact(text) : text;
+}
+
+function safeLine(deps, line) {
+  const text = clean(deps, line);
+  if (deps && typeof deps.log === 'function') {
+    try { deps.log(text); } catch (err) { /* a log failure must not change the launch */ }
+    return;
+  }
+  console.log(`[AutoLaunch] ${text}`);
 }
 
 function normalizeConfig(input = {}) {
@@ -139,7 +170,16 @@ function normalizeConfig(input = {}) {
     minMcap: finiteIn(input.minMcap == null ? DEFAULT_CONFIG.minMcap : input.minMcap, 'minMcap', 0, 1e12),
     minLiquidity: finiteIn(input.minLiquidity == null ? DEFAULT_CONFIG.minLiquidity : input.minLiquidity, 'minLiquidity', 0, 1e12),
     minVolume: finiteIn(input.minVolume == null ? DEFAULT_CONFIG.minVolume : input.minVolume, 'minVolume', 0, 1e12),
-    recentWindowHours: integerIn(input.recentWindowHours == null ? DEFAULT_CONFIG.recentWindowHours : input.recentWindowHours, 'recentWindowHours', 1, 168)
+    recentWindowHours: integerIn(input.recentWindowHours == null ? DEFAULT_CONFIG.recentWindowHours : input.recentWindowHours, 'recentWindowHours', 1, 168),
+    defaultXUrl: socialSetting('defaultXUrl', input.defaultXUrl == null ? DEFAULT_CONFIG.defaultXUrl : input.defaultXUrl),
+    defaultTelegramUrl: socialSetting('defaultTelegramUrl', input.defaultTelegramUrl == null ? DEFAULT_CONFIG.defaultTelegramUrl : input.defaultTelegramUrl),
+    defaultWebsiteUrl: socialSetting('defaultWebsiteUrl', input.defaultWebsiteUrl == null ? DEFAULT_CONFIG.defaultWebsiteUrl : input.defaultWebsiteUrl),
+    autoPostX: flag(input.autoPostX, 'autoPostX', DEFAULT_CONFIG.autoPostX === true),
+    maxXPostsPerDay: input.maxXPostsPerDay == null || input.maxXPostsPerDay === ''
+      ? integerIn(input.maxLaunchesPerDay == null ? DEFAULT_CONFIG.maxLaunchesPerDay : input.maxLaunchesPerDay, 'maxLaunchesPerDay', 1, 48)
+      : integerIn(input.maxXPostsPerDay, 'maxXPostsPerDay', 0, 48),
+    autoCreateWebsite: flag(input.autoCreateWebsite, 'autoCreateWebsite', DEFAULT_CONFIG.autoCreateWebsite === true),
+    requireWebsite: flag(input.requireWebsite, 'requireWebsite', DEFAULT_CONFIG.requireWebsite === true)
   };
 }
 
@@ -613,6 +653,88 @@ function liveExitNote(deps) {
   };
 }
 
+async function attachCoinWebsite(spec, image, deps) {
+  if (!spec || spec.autoCreateWebsite !== true) return { spec, note: null };
+  if (!deps || typeof deps.publishCoinSite !== 'function') {
+    if (spec.requireWebsite === true) {
+      return { refused: 'Live auto-launch refused: coin website publish is not configured' };
+    }
+    const note = 'coin website was not published (publisher is not configured); website omitted';
+    safeLine(deps, note);
+    return { spec: { ...spec, omitWebsite: true }, note };
+  }
+  const mintKeypair = Keypair.generate();
+  const plannedMint = mintKeypair.publicKey.toBase58();
+  const next = { ...spec, mintKeypair, plannedMint };
+  try {
+    const published = await deps.publishCoinSite({
+      name: spec.name,
+      symbol: spec.symbol,
+      description: spec.description || '',
+      mint: plannedMint,
+      twitter: spec.defaultSocials && spec.defaultSocials.twitter,
+      image: image && image.buffer ? { buffer: image.buffer, fileName: image.fileName, mime: image.mime } : null
+    });
+    const url = published && published.url;
+    if (!isHttpsUri(url)) throw new Error('coin website publish returned no https URL');
+    safeLine(deps, `coin website committed ${url}`);
+    return { spec: { ...next, publishedWebsite: url, omitWebsite: false }, note: null };
+  } catch (err) {
+    const message = clean(deps, err && err.message ? err.message : 'coin website publish failed');
+    if (spec.requireWebsite === true) {
+      return { refused: `Live auto-launch refused: coin website was not published (${message})` };
+    }
+    const note = `coin website was not published (${message}); website omitted`;
+    safeLine(deps, note);
+    return { spec: { ...next, omitWebsite: true, publishedWebsite: '' }, note };
+  }
+}
+
+async function postLaunchToX(spec, { mint, image, socials, deps, manual } = {}) {
+  if (manual !== true && (!spec || spec.autoPostX !== true)) {
+    return { status: 'skipped', tweetUrl: null, reason: 'X auto-post is off' };
+  }
+  if (deps && typeof deps.isSimulation === 'function' && deps.isSimulation() !== false) {
+    return { status: 'skipped', tweetUrl: null, reason: 'SIM does not post to X' };
+  }
+  const keysSet = deps && typeof deps.xKeysSet === 'function' ? deps.xKeysSet() === true : false;
+  if (!keysSet || !deps || typeof deps.postTweet !== 'function') {
+    safeLine(deps, 'X keys not set');
+    return { status: 'skipped', tweetUrl: null, reason: 'X keys not set' };
+  }
+  const cap = Number(spec && spec.maxXPostsPerDay);
+  const today = deps && typeof deps.postsToday === 'function' ? Number(deps.postsToday()) || 0 : 0;
+  if (Number.isFinite(cap) && today >= cap) {
+    const reason = `X daily max ${cap} reached`;
+    safeLine(deps, reason);
+    return { status: 'skipped', tweetUrl: null, reason };
+  }
+  const draft = buildLiveXPost({
+    name: spec && spec.name,
+    symbol: spec && spec.symbol,
+    description: spec && spec.description,
+    mint,
+    website: socials && socials.website
+  });
+  if (!draft.text || draft.chars > 280 || !String(mint || '') || !draft.text.includes(String(mint))) {
+    return { status: 'failed', tweetUrl: null, reason: 'X post text was not usable' };
+  }
+  try {
+    const posted = await deps.postTweet({
+      text: draft.text,
+      image: image && image.buffer ? image : null
+    });
+    const url = posted && posted.url;
+    if (!isHttpsUri(url)) throw new Error('X post returned no URL');
+    safeLine(deps, `X post: ${url}`);
+    return { status: 'posted', tweetUrl: url, tweetId: posted.id || null, reason: null };
+  } catch (err) {
+    const reason = clean(deps, `X post failed: ${err && err.message ? err.message : 'X post failed'}`);
+    safeLine(deps, reason);
+    return { status: 'failed', tweetUrl: null, reason };
+  }
+}
+
 // Same bundler entry as a manual live launch. simulationOnly stays false so
 // rebroadcast, confirmation, the launch lock, and Token-2022 handling run.
 // This function does not enable the exit ladder and does not sell.
@@ -645,16 +767,48 @@ async function executeLiveLaunch(spec, deps) {
     release = typeof lock.release === 'function' ? lock.release : release;
   }
   try {
+    const image = await resolveLaunchImage(spec, deps);
+    if (!image.ok) {
+      return {
+        success: false,
+        simulation: false,
+        launched: false,
+        fatal: false,
+        reason: `Live auto-launch refused: ${image.reason}`
+      };
+    }
+    const site = await attachCoinWebsite(spec, image, deps);
+    if (site.refused) {
+      return {
+        success: false,
+        simulation: false,
+        launched: false,
+        fatal: false,
+        reason: site.refused
+      };
+    }
+    const working = site.spec || spec;
+    const prepared = await prepareLiveMetadata(working, { ...deps, preparedImage: image });
+    if (!prepared.ok) {
+      return {
+        success: false,
+        simulation: false,
+        launched: false,
+        fatal: false,
+        reason: prepared.reason
+      };
+    }
     const args = {
-      tokenName: spec.name,
-      tokenSymbol: spec.symbol,
-      tokenDescription: spec.description || '',
-      tokenMetadataUri: '',
-      devSolBuy: spec.devBuySol,
-      subWalletBuys: spec.subWalletBuys || [],
+      tokenName: working.name,
+      tokenSymbol: working.symbol,
+      tokenDescription: working.description || '',
+      tokenMetadataUri: prepared.metadataUri,
+      devSolBuy: working.devBuySol,
+      subWalletBuys: working.subWalletBuys || [],
       subWalletDelaySec: 0,
       simulationOnly: false
     };
+    if (working.mintKeypair) args.mintKeypair = working.mintKeypair;
     const run = spec.launchMode === 'standard' ? deps.launchStandard : deps.launchBundle;
     if (typeof run !== 'function') throw new ValidationError('Live launch path is not configured');
     const result = await run(args);
@@ -715,6 +869,17 @@ async function executeLiveLaunch(spec, deps) {
         exit = { armed: false, reason: `Live exit ladder was not attached: ${err.message}` };
       }
     }
+    let xPost = { status: 'skipped', tweetUrl: null, reason: 'X auto-post is off' };
+    try {
+      xPost = await postLaunchToX(working, {
+        mint: result.mint,
+        image,
+        socials: prepared.attachedSocials,
+        deps
+      });
+    } catch (err) {
+      xPost = { status: 'failed', tweetUrl: null, reason: `X post failed: ${err.message || 'X post failed'}` };
+    }
     if (typeof deps.broadcast === 'function') {
       deps.broadcast({
         type: 'LAUNCH_SUCCESS',
@@ -736,7 +901,11 @@ async function executeLiveLaunch(spec, deps) {
       exitNote: exit.reason,
       solSpent: gates.spend.totalSol,
       curveSol: Number.isFinite(curveSol) ? curveSol : null,
-      launchMode: spec.launchMode
+      launchMode: spec.launchMode,
+      metadataUri: prepared.metadataUri,
+      attachedSocials: prepared.attachedSocials,
+      siteNote: site.note || null,
+      xPost
     };
   } catch (err) {
     const fatal = !(err instanceof ValidationError);
@@ -919,7 +1088,8 @@ function createAutoLauncher(deps = {}) {
       launches: state.launches.slice(-8).reverse().map(publicLaunchRow),
       alerts: state.alerts.slice(-8).reverse(),
       exitLadder: typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null,
-      metaBrief: metaBriefSummary()
+      metaBrief: metaBriefSummary(),
+      xKeysSet: typeof deps.xKeysSet === 'function' ? deps.xKeysSet() === true : false
     };
   }
 
@@ -969,7 +1139,16 @@ function createAutoLauncher(deps = {}) {
         simulation: liveLaunch ? false : true,
         solSpent: liveLaunch ? (Number(decision.solSpent) || 0) : null,
         exitNote: liveLaunch ? (decision.exitNote || null) : null,
-        launchMode: state.config.launchMode
+        launchMode: state.config.launchMode,
+        metadataUri: liveLaunch ? (decision.metadataUri || null) : null,
+        attachedSocials: liveLaunch ? (decision.attachedSocials || null) : null,
+        xPost: liveLaunch && decision.xPost ? {
+          status: decision.xPost.status || null,
+          tweetUrl: decision.xPost.tweetUrl || null,
+          reason: decision.xPost.reason || null,
+          at: row.at
+        } : null,
+        simSiteSlug: liveLaunch ? null : (decision.simSiteSlug || null)
       };
       if (!liveLaunch) {
         const preview = storablePreview(buildSocialsPreview(launchRow));
@@ -1013,7 +1192,16 @@ function createAutoLauncher(deps = {}) {
       launchMode: state.config.launchMode,
       maxDevSol: state.config.maxDevSol,
       maxSubSol: state.config.maxSubSol,
-      maxTotalSol: state.config.maxTotalSol
+      maxTotalSol: state.config.maxTotalSol,
+      defaultSocials: {
+        twitter: state.config.defaultXUrl,
+        telegram: state.config.defaultTelegramUrl,
+        website: state.config.defaultWebsiteUrl
+      },
+      autoPostX: state.config.autoPostX === true,
+      maxXPostsPerDay: state.config.maxXPostsPerDay,
+      autoCreateWebsite: state.config.autoCreateWebsite === true,
+      requireWebsite: state.config.requireWebsite === true
     };
   }
 
@@ -1158,7 +1346,12 @@ function createAutoLauncher(deps = {}) {
       fromBrief: true,
       briefConceptId: concept.id,
       image: art ? art.dataUrl : (remote || base.image),
-      imageFile: art ? art.fileName : null
+      imageFile: art ? art.fileName : null,
+      conceptSocials: {
+        twitter: concept.twitter || '',
+        telegram: concept.telegram || '',
+        website: concept.website || ''
+      }
     };
   }
 
@@ -1290,9 +1483,13 @@ function createAutoLauncher(deps = {}) {
         ...fields
       });
     }
+    const notes = [];
+    if (out.siteNote) notes.push(out.siteNote);
+    if (out.xPost && out.xPost.tweetUrl) notes.push(`X: ${out.xPost.tweetUrl}`);
+    else if (out.xPost && out.xPost.reason && spec.autoPostX === true) notes.push(out.xPost.reason);
     return commit({
       action: 'launch',
-      reason: `Live ${out.source || spec.source} launch`,
+      reason: [`Live ${out.source || spec.source} launch`, ...notes].join('. '),
       status: 'Live launch',
       launched: true,
       simulation: false,
@@ -1307,6 +1504,9 @@ function createAutoLauncher(deps = {}) {
       description: spec.description || '',
       image: spec.image || null,
       imageFile: spec.imageFile || null,
+      metadataUri: out.metadataUri || null,
+      attachedSocials: out.attachedSocials || null,
+      xPost: out.xPost || null,
       fromBrief: spec.fromBrief === true,
       briefConceptId: spec.briefConceptId || null,
       exitLadderArmed: out.exitLadderArmed === true,
@@ -1395,11 +1595,30 @@ function createAutoLauncher(deps = {}) {
         ...candidateFields(selected.spec, selected.skips)
       });
     }
+    let simSiteSlug = null;
+    if (typeof deps.rememberSimPage === 'function') {
+      try {
+        const page = renderCoinPage({
+          name: selected.spec.name,
+          symbol: selected.spec.symbol,
+          description: selected.spec.description,
+          mint: out.mint,
+          twitter: selected.spec.defaultSocials && selected.spec.defaultSocials.twitter,
+          image: selected.spec.image,
+          preview: true
+        });
+        if (page.slug && page.html) {
+          deps.rememberSimPage(page.slug, page.html);
+          simSiteSlug = page.slug;
+        }
+      } catch (err) { /* a preview failure must not fail the sim launch */ }
+    }
     return commit({
       action: 'launch',
       reason: `Simulated ${out.source || selected.spec.source} launch`,
       status: 'Simulated launch',
       launched: true,
+      simSiteSlug,
       source: out.source || selected.spec.source,
       sourceMint: out.sourceMint || selected.spec.sourceMint,
       theme: out.theme || selected.spec.theme,
@@ -1615,6 +1834,80 @@ function createAutoLauncher(deps = {}) {
     return presentSocials(view);
   }
 
+  function xPostsToday() {
+    const day = utcDay(now());
+    return state.launches.filter(row => (
+      row && row.simulation === false && row.xPost && row.xPost.status === 'posted' && utcDay(row.xPost.at || row.at) === day
+    )).length;
+  }
+
+  async function postToX(mint) {
+    if (isSimulation()) return { posted: false, reason: 'SIM does not post to X' };
+    const key = String(mint || '').trim();
+    const row = state.launches.find(item => item && item.mint === key && item.simulation === false);
+    if (!row) return { posted: false, reason: 'No live auto-launch for that mint' };
+    if (row.xPost && isHttpsUri(row.xPost.tweetUrl)) {
+      return { posted: true, deduped: true, tweetUrl: row.xPost.tweetUrl, reason: 'already posted' };
+    }
+    const result = await postLaunchToX({
+      name: row.name,
+      symbol: row.symbol,
+      description: row.description,
+      autoPostX: true,
+      maxXPostsPerDay: state.config.maxXPostsPerDay,
+      defaultSocials: {
+        twitter: state.config.defaultXUrl,
+        telegram: state.config.defaultTelegramUrl,
+        website: state.config.defaultWebsiteUrl
+      }
+    }, {
+      mint: row.mint,
+      image: null,
+      socials: row.attachedSocials,
+      deps,
+      manual: true
+    });
+    row.xPost = {
+      status: result.status,
+      tweetUrl: result.tweetUrl || null,
+      reason: result.reason || null,
+      at: now()
+    };
+    persist();
+    const line = result.tweetUrl ? `X post: ${result.tweetUrl}` : (result.reason || 'X post skipped');
+    if (typeof deps.onDecision === 'function') {
+      try {
+        deps.onDecision({ action: 'x-post', reason: line, mint: row.mint, symbol: row.symbol, launched: false });
+      } catch (err) { /* a log failure must not hide the post result */ }
+    }
+    return {
+      posted: result.status === 'posted',
+      deduped: false,
+      tweetUrl: result.tweetUrl || null,
+      reason: result.reason || null
+    };
+  }
+
+  function socialsDetail(mint) {
+    const key = String(mint || '').trim();
+    if (!key) return null;
+    const row = state.launches.find(item => item && item.mint === key);
+    if (!row) return null;
+    if (row.simulation === false) {
+      return {
+        kind: 'live',
+        mint: row.mint,
+        name: row.name || '',
+        symbol: row.symbol || '',
+        description: row.description || '',
+        metadataUri: row.metadataUri || null,
+        attachedSocials: publicAttached(row.attachedSocials)
+      };
+    }
+    const preview = socialsPreview(key);
+    return preview ? { kind: 'sim', preview } : null;
+  }
+
   load();
 
   return {
@@ -1626,6 +1919,9 @@ function createAutoLauncher(deps = {}) {
     stop,
     runOnce,
     socialsPreview,
+    socialsDetail,
+    postToX,
+    xPostsToday,
     metaBriefSummary,
     saveMetaBrief,
     clearMetaBrief,

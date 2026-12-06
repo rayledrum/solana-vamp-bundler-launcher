@@ -1,4 +1,5 @@
 const { escapeHtml } = require('../public/js/escapeHtml');
+const { optionalSocialUrl, isHttpsUri } = require('./launchMetadata');
 
 // Local sim drafts only. This module does not post, upload, or call out.
 
@@ -99,6 +100,32 @@ function buildXPost({ symbol, mint, source, theme }) {
     if (text.length <= 280) break;
     hook = hook.slice(0, -1).trimEnd();
   } while (hook.length > 0);
+  if (text.length > 280) text = text.slice(0, 280);
+  return { text, chars: text.length };
+}
+
+function buildLiveXPost({ name, symbol, description, mint, website }) {
+  const sym = String(symbol || 'COIN').replace(/\s+/g, '').slice(0, 12) || 'COIN';
+  const title = clip(name, 40);
+  const ca = String(mint || '').replace(/\s+/g, '').slice(0, 64);
+  const pump = ca ? `https://pump.fun/coin/${ca}` : '';
+  const site = optionalSocialUrl('website', website);
+  const caLine = ca ? `CA: ${ca}` : '';
+  let lore = clip(description, 160);
+  const compose = (loreText, includeSite) => {
+    const lines = [`$${sym} ${title}`.trim()];
+    if (loreText) lines.push('', loreText);
+    if (caLine) lines.push('', caLine);
+    if (pump) lines.push(pump);
+    if (includeSite && site) lines.push(site);
+    return lines.join('\n');
+  };
+  let text = compose(lore, true);
+  while (text.length > 280 && lore.length > 0) {
+    lore = lore.slice(0, -1).trimEnd();
+    text = compose(lore, true);
+  }
+  if (text.length > 280) text = compose(lore, false);
   if (text.length > 280) text = text.slice(0, 280);
   return { text, chars: text.length };
 }
@@ -300,6 +327,78 @@ function imageValue(image) {
   return null;
 }
 
+function publicAttached(value) {
+  const row = value && typeof value === 'object' ? value : {};
+  return {
+    live: true,
+    twitter: optionalSocialUrl('twitter', row.twitter) || null,
+    telegram: optionalSocialUrl('telegram', row.telegram) || null,
+    website: optionalSocialUrl('website', row.website) || null
+  };
+}
+
+function attachedBits(attached) {
+  const bits = [];
+  if (attached && attached.twitter) bits.push('X');
+  if (attached && attached.telegram) bits.push('Telegram');
+  if (attached && attached.website) bits.push('Website');
+  return bits;
+}
+
+function renderLiveSocialsPage(detail) {
+  const attached = publicAttached(detail && detail.attachedSocials);
+  const name = clip(detail && detail.name, 64) || 'Coin';
+  const symbol = String((detail && detail.symbol) || 'COIN').replace(/\s+/g, '').slice(0, 12) || 'COIN';
+  const mint = plain(detail && detail.mint).replace(/\s+/g, '').slice(0, 64);
+  const description = clip(detail && detail.description, 500);
+  const metadata = isHttpsUri(detail && detail.metadataUri) ? String(detail.metadataUri).trim() : '';
+  const link = (label, url) => {
+    if (!url) return `<p><strong>${label}:</strong> not attached</p>`;
+    const safe = escapeHtml(url);
+    return `<p><strong>${label}:</strong> <a href="${safe}">${safe}</a></p>`;
+  };
+  const bits = attachedBits(attached);
+  const summary = bits.length ? bits.join(' · ') : 'none';
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
+<title>${escapeHtml(`LIVE SOCIALS · $${symbol}`)}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #080b12; color: #cfd8dc; font-family: "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 28px 20px 40px; }
+  .badge { display: inline-block; margin: 0 0 16px; padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(251,191,36,0.55); color: #fbbf24; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; }
+  h1 { margin: 0; font-size: 28px; line-height: 1.1; }
+  .sym { margin: 4px 0 0; color: #00c48c; font-size: 18px; font-weight: 800; }
+  .lore { margin: 16px 0; line-height: 1.5; font-size: 15px; }
+  a { color: #00d4ff; }
+  .note { margin-top: 18px; color: #546e7a; font-size: 12px; }
+  code { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+</style>
+</head>
+<body>
+<main>
+  <p class="badge">LIVE ATTACHED</p>
+  <h1>${escapeHtml(name)}</h1>
+  <p class="sym">$${escapeHtml(symbol)}</p>
+  <p class="lore">${escapeHtml(description)}</p>
+  <p>Attached live: ${escapeHtml(summary)}</p>
+  ${link('X', attached.twitter)}
+  ${link('Telegram', attached.telegram)}
+  ${link('Website', attached.website)}
+  <p><strong>Metadata:</strong> ${metadata ? `<code>${escapeHtml(metadata)}</code>` : 'not recorded'}</p>
+  <p class="note">These are the links uploaded with the coin. This is not a SIM preview, and no draft handle was invented.</p>
+  <p class="note">CA: ${escapeHtml(mint)}</p>
+</main>
+</body>
+</html>`;
+  return html;
+}
+
 function publicLaunchRow(row) {
   const sourceRow = row || {};
   const live = sourceRow.simulation === false;
@@ -328,14 +427,54 @@ function publicLaunchRow(row) {
     solSpent: Number.isFinite(Number(sourceRow.solSpent)) ? Number(sourceRow.solSpent) : null,
     simulation: sourceRow.simulation !== false,
     launchMode: sourceRow.launchMode || null,
-    socialsPreview: summarizeSocials(preview)
+    socialsPreview: summarizeSocials(preview),
+    attachedSocials: live ? publicAttached(sourceRow.attachedSocials) : null,
+    socialsKind: live ? 'live' : 'sim',
+    xPost: live ? publicXPost(sourceRow.xPost) : null,
+    simSiteUrl: !live && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(sourceRow.simSiteSlug || ''))
+      ? `/coin-site/${sourceRow.simSiteSlug}`
+      : null
   };
 }
 
-function sendSocialsJson(res, launcher, mint) {
+function publicXPost(value) {
+  const row = value && typeof value === 'object' ? value : {};
+  const tweetUrl = isHttpsUri(row.tweetUrl) ? String(row.tweetUrl).trim() : null;
+  const status = ['posted', 'failed', 'skipped'].includes(row.status) ? row.status : (tweetUrl ? 'posted' : null);
+  return {
+    status,
+    tweetUrl,
+    reason: clip(row.reason, 180) || null
+  };
+}
+
+function socialsRecord(launcher, mint) {
+  if (launcher && typeof launcher.socialsDetail === 'function') return launcher.socialsDetail(mint);
   const preview = launcher && typeof launcher.socialsPreview === 'function'
     ? launcher.socialsPreview(mint)
     : null;
+  return preview ? { kind: 'sim', preview } : null;
+}
+
+function sendSocialsJson(res, launcher, mint) {
+  const detail = socialsRecord(launcher, mint);
+  if (detail && detail.kind === 'live') {
+    res.json({
+      success: true,
+      simulation: false,
+      posted: false,
+      live: true,
+      mint: detail.mint,
+      name: detail.name,
+      symbol: detail.symbol,
+      description: detail.description,
+      metadataUri: isHttpsUri(detail.metadataUri) ? detail.metadataUri : null,
+      attachedSocials: detail.attachedSocials,
+      note: 'These links were uploaded with the coin. This is not a SIM preview.'
+    });
+    return;
+  }
+  const preview = detail && detail.kind === 'sim' ? detail.preview : null;
   if (!preview) {
     res.status(404).json({ error: 'No sim auto-launch socials for that mint' });
     return;
@@ -344,18 +483,23 @@ function sendSocialsJson(res, launcher, mint) {
 }
 
 function sendSocialsPage(res, launcher, mint) {
-  const preview = launcher && typeof launcher.socialsPreview === 'function'
-    ? launcher.socialsPreview(mint)
-    : null;
+  const detail = socialsRecord(launcher, mint);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Cache-Control', 'no-store');
+  if (detail && detail.kind === 'live') {
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.set('Content-Security-Policy', PAGE_CSP);
+    res.send(renderLiveSocialsPage(detail));
+    return;
+  }
+  const preview = detail && detail.kind === 'sim' ? detail.preview : null;
   if (!preview || !preview.landing || !preview.landing.html) {
     res.status(404).json({ error: 'No sim auto-launch socials for that mint' });
     return;
   }
   res.set('Content-Type', 'text/html; charset=utf-8');
   res.set('Content-Security-Policy', PAGE_CSP);
-  res.set('X-Content-Type-Options', 'nosniff');
-  res.set('Referrer-Policy', 'no-referrer');
-  res.set('Cache-Control', 'no-store');
   res.send(preview.landing.html);
 }
 
@@ -364,10 +508,14 @@ module.exports = {
   escapeHtml,
   safePreviewImage,
   buildSocialsPreview,
+  buildLiveXPost,
+  publicXPost,
   summarizeSocials,
   storablePreview,
   presentSocials,
+  publicAttached,
   publicLaunchRow,
+  renderLiveSocialsPage,
   renderLandingPage,
   sendSocialsJson,
   sendSocialsPage

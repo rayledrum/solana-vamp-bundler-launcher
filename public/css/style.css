@@ -282,6 +282,13 @@ body {
   color: #94a3b8;
 }
 
+.auto-launch-attached {
+  margin-top: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
 /* ---- Bento Cards ---- */
 .bento-card {
   background: var(--bg-card);
