@@ -40,6 +40,8 @@ const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socia
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
 const { createMutationLock } = require('./mutationLock');
+const { attachMasterWithdrawRoute } = require('./masterWithdraw');
+const { BLOCKED_ADDRESSES } = require('./walletBlocklist');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -669,7 +671,8 @@ app.get('/api/status', async (req, res) => {
         slippagePct: config.SLIPPAGE_PCT,
         priorityFeeSol: config.PRIORITY_FEE_SOL,
         minBumpIntervalSec: config.MIN_BUMP_INTERVAL_SEC
-      }
+      },
+      blockedAddresses: BLOCKED_ADDRESSES
     });
   } catch (err) {
     sendError(res, err);
@@ -820,6 +823,16 @@ app.post('/api/wallets/drain', withGlobalLock('drain', async (req, res) => {
   broadcast({ type: 'SOL_DRAINED', payload: result });
   res.status(result.success ? 200 : 502).json(result);
 }));
+
+// Master-only. Trades and launches that already hold this wallet are refused,
+// and a withdraw in flight refuses those same operations.
+attachMasterWithdrawRoute(app, {
+  walletManager,
+  mutationLock,
+  broadcast,
+  priorityFeeSol: () => config.PRIORITY_FEE_SOL,
+  log: (line) => console.log(line)
+});
 
 app.post('/api/wallets/export', (req, res) => {
   try {
