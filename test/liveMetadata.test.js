@@ -15,7 +15,7 @@ const {
 } = require('../src/autoLauncher');
 const { checkImageBuffer, resolveAttachedSocials } = require('../src/launchMetadata');
 const { buildLiveXPost } = require('../src/socialsPreview');
-const { createGitHubPages, createCoinSite, renderCoinPage } = require('../src/coinSite');
+const { createGitHubPages, createCoinSite, renderCoinPage, DEFAULT_REPO, DEFAULT_BASE_URL } = require('../src/coinSite');
 const { createXPoster } = require('../src/xPost');
 
 const PNG = Buffer.from(
@@ -426,9 +426,12 @@ describe('X post and coin website', () => {
   });
 
   test('GitHub Pages commits the page and X skips a failed image without leaking secrets', async () => {
+    assert.equal(DEFAULT_REPO, 'rayledrum/coins');
+    assert.equal(DEFAULT_BASE_URL, 'https://rayledrum.github.io/coins');
     const token = `ghp_${SECRET}`;
     const logs = [];
     const files = [];
+    const hits = [];
     const pages = createGitHubPages({
       token,
       repo: 'rayledrum/coins',
@@ -436,6 +439,7 @@ describe('X post and coin website', () => {
       log: (line) => logs.push(line),
       fetch: async (url, opts) => {
         const target = String(url);
+        hits.push(target);
         if (opts.method === 'PUT') {
           const body = JSON.parse(opts.body);
           files.push({ url: target, body });
@@ -458,6 +462,10 @@ describe('X post and coin website', () => {
       image: { buffer: PNG, fileName: 'logo.png', mime: 'image/png' }
     });
     assert.equal(published.url, `https://rayledrum.github.io/coins/${mint}/`);
+    assert.equal(published.committed, true);
+    assert.ok(hits.length > 0);
+    assert.equal(hits.every(url => url.startsWith('https://api.github.com/')), true);
+    assert.equal(hits.some(url => url.includes('github.io') || url.includes('/pages/builds')), false);
     const htmlPut = files.find(file => file.url.endsWith('/index.html'));
     const html = Buffer.from(htmlPut.body.content, 'base64').toString('utf8');
     assert.match(html, /PUMP\.FUN MEMECOIN/);

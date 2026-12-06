@@ -1,5 +1,8 @@
 const { optionalSocialUrl } = require('./launchMetadata');
 
+const DEFAULT_REPO = 'rayledrum/coins';
+const DEFAULT_BASE_URL = 'https://rayledrum.github.io/coins';
+
 function redact(text, secrets) {
   let out = String(text == null ? '' : text);
   const list = (secrets || []).filter(secret => typeof secret === 'string' && secret.length >= 4);
@@ -21,7 +24,7 @@ function coinSlug(mint) {
 }
 
 function parseRepo(value) {
-  const raw = String(value || 'rayledrum/coins').trim();
+  const raw = String(value || DEFAULT_REPO).trim();
   const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(raw);
   if (!match) return null;
   return { owner: match[1], repo: match[2], full: `${match[1]}/${match[2]}` };
@@ -35,6 +38,7 @@ function projectBase(owner, repo, configured) {
       if (url.protocol === 'https:') return url.href.replace(/\/$/, '');
     } catch (err) { /* fall through to the GitHub Pages default */ }
   }
+  if (`${owner}/${repo}` === DEFAULT_REPO) return DEFAULT_BASE_URL;
   return `https://${owner}.github.io/${repo}`;
 }
 
@@ -108,7 +112,7 @@ function renderCoinPage(input = {}) {
 
 function createGitHubPages(options = {}) {
   const token = String(options.token || '').trim();
-  const parsed = parseRepo(options.repo || 'rayledrum/coins');
+  const parsed = parseRepo(options.repo || DEFAULT_REPO);
   const secrets = [token].filter(secret => secret.length >= 4);
   const base = parsed ? projectBase(parsed.owner, parsed.repo, options.baseUrl) : '';
   const fetchImpl = options.fetch;
@@ -243,8 +247,10 @@ function createGitHubPages(options = {}) {
     });
     await putContents(`${slug}/index.html`, Buffer.from(page.html, 'utf8'), `Add ${input.symbol || 'coin'} page`);
     const url = `${base}/${slug}/`;
-    safeLog(`coin website committed ${url}`);
-    return { url, slug, provider: 'github-pages' };
+    // The Contents API commit is the publish. GitHub Pages takes about
+    // 30-60s to serve the new path. Do not GET the Pages URL or poll builds.
+    safeLog(`coin website committed ${url}. Pages can take about a minute to show it; the launch does not wait.`);
+    return { url, slug, provider: 'github-pages', committed: true };
   }
 
   return {
@@ -276,6 +282,8 @@ function createCoinSite(options = {}) {
 }
 
 module.exports = {
+  DEFAULT_REPO,
+  DEFAULT_BASE_URL,
   redact,
   coinSlug,
   parseRepo,

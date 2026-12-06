@@ -677,8 +677,9 @@ async function attachCoinWebsite(spec, image, deps) {
     });
     const url = published && published.url;
     if (!isHttpsUri(url)) throw new Error('coin website publish returned no https URL');
-    safeLine(deps, `coin website committed ${url}`);
-    return { spec: { ...next, publishedWebsite: url, omitWebsite: false }, note: null };
+    const note = `website committed at ${url}. Pages can take about a minute to show it; the launch does not wait`;
+    safeLine(deps, note);
+    return { spec: { ...next, publishedWebsite: url, omitWebsite: false }, note };
   } catch (err) {
     const message = clean(deps, err && err.message ? err.message : 'coin website publish failed');
     if (spec.requireWebsite === true) {

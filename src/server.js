@@ -37,7 +37,7 @@ const {
   attachMetaBriefRoutes
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socialsPreview');
-const { createCoinSite, redact } = require('./coinSite');
+const { createCoinSite, redact, DEFAULT_REPO, DEFAULT_BASE_URL } = require('./coinSite');
 const { createXPoster, readXKeys } = require('./xPost');
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
@@ -192,8 +192,8 @@ function quiet(line) {
 const xPoster = createXPoster({ log: quiet });
 const coinSite = createCoinSite({
   token: process.env.COIN_SITE_GITHUB_TOKEN,
-  repo: process.env.COIN_SITE_REPO,
-  baseUrl: process.env.COIN_SITE_BASE_URL,
+  repo: process.env.COIN_SITE_REPO || DEFAULT_REPO,
+  baseUrl: process.env.COIN_SITE_BASE_URL || DEFAULT_BASE_URL,
   fetch: (...args) => fetch(...args),
   isLive: () => walletManager.simulationMode !== true,
   log: quiet

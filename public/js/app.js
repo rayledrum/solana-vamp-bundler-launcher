@@ -3259,7 +3259,8 @@ async function loadAutoLaunchSetup() {
     const token = site.tokenSet ? (site.tokenOk ? 'token ok' : 'token rejected') : 'token missing';
     const repo = site.repoFound ? 'repo found' : 'repo missing';
     const pages = site.pagesEnabled ? 'Pages enabled' : 'Pages off';
-    el.textContent = `Website ${site.repo || ''}: ${repo}, ${pages}, ${token}. ${site.note || ''}`.trim();
+    const base = site.baseUrl ? ` ${site.baseUrl}` : '';
+    el.textContent = `Website ${site.repo || ''}${base}: ${repo}, ${pages}, ${token}. ${site.note || ''}`.trim();
   } catch (err) {
     el.textContent = 'Website setup check failed.';
   }
