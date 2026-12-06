@@ -9,7 +9,8 @@
     "collect": "node src/research/collect.js",
     "meta:summary": "node src/research/metaSummary.js",
     "backfill": "node src/research/backfill.js",
-    "backtest": "node src/research/backtest.js"
+    "backtest": "node src/research/backtest.js",
+    "x:auth": "node src/xAuth.js"
   },
   "keywords": [],
   "author": "",

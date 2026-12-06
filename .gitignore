@@ -1,6 +1,8 @@
 node_modules/
 .env
 data/*
+# Rotated X user tokens (access, refresh, expiry). Mode 0600. Overrides .env.
+data/x-oauth2-tokens.json
 !data/research/
 data/research/*
 !data/research/kol-wallets.json
