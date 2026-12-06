@@ -2914,8 +2914,26 @@ function autoLaunchConfigBody() {
     minVolume: Number(autoLaunchField('autoLaunchMinVol')),
     maxDevSol: Number(autoLaunchField('autoLaunchMaxDevSol')),
     maxSubSol: Number(autoLaunchField('autoLaunchMaxSubSol')),
-    maxTotalSol: Number(autoLaunchField('autoLaunchMaxTotalSol'))
+    maxTotalSol: Number(autoLaunchField('autoLaunchMaxTotalSol')),
+    defaultXUrl: autoLaunchField('autoLaunchDefaultX').trim(),
+    defaultTelegramUrl: autoLaunchField('autoLaunchDefaultTelegram').trim(),
+    defaultWebsiteUrl: autoLaunchField('autoLaunchDefaultWebsite').trim(),
+    autoPostX: autoLaunchChecked('autoLaunchAutoPostX'),
+    maxXPostsPerDay: Number(autoLaunchField('autoLaunchMaxXPosts')),
+    autoCreateWebsite: autoLaunchChecked('autoLaunchAutoSite'),
+    requireWebsite: autoLaunchChecked('autoLaunchRequireSite')
   };
+}
+
+function autoLaunchChecked(id) {
+  const el = document.getElementById(id);
+  return Boolean(el && el.checked);
+}
+
+function setAutoLaunchCheck(id, value) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el) return;
+  el.checked = value === true;
 }
 
 function paintAutoLaunch(data) {
@@ -3000,6 +3018,20 @@ function paintAutoLaunch(data) {
   setAutoLaunchField('autoLaunchMinMcap', cfg.minMcap);
   setAutoLaunchField('autoLaunchMinLiq', cfg.minLiquidity);
   setAutoLaunchField('autoLaunchMinVol', cfg.minVolume);
+  setAutoLaunchField('autoLaunchDefaultX', cfg.defaultXUrl || '');
+  setAutoLaunchField('autoLaunchDefaultTelegram', cfg.defaultTelegramUrl || '');
+  setAutoLaunchField('autoLaunchDefaultWebsite', cfg.defaultWebsiteUrl || '');
+  setAutoLaunchCheck('autoLaunchAutoPostX', cfg.autoPostX === true);
+  setAutoLaunchField('autoLaunchMaxXPosts', cfg.maxXPostsPerDay);
+  setAutoLaunchCheck('autoLaunchAutoSite', cfg.autoCreateWebsite === true);
+  setAutoLaunchCheck('autoLaunchRequireSite', cfg.requireWebsite === true);
+  const xKeys = document.getElementById('autoLaunchXKeys');
+  if (xKeys) {
+    const set = data.xKeysSet === true;
+    xKeys.textContent = set ? 'X keys set' : 'X keys not set';
+    xKeys.style.color = set ? '#00c48c' : '#fbbf24';
+  }
+  loadAutoLaunchSetup();
   const toggle = document.getElementById('autoLaunchToggle');
   if (toggle) {
     toggle.dataset.running = data.running ? '1' : '0';
@@ -3140,20 +3172,118 @@ function autoLaunchCard(row, ladderOn) {
     lore.textContent = row.description;
     body.appendChild(lore);
   }
+  if (liveRow) {
+    const attached = document.createElement('div');
+    attached.className = 'auto-launch-attached';
+    attached.textContent = liveSocialsLabel(row.attachedSocials);
+    body.appendChild(attached);
+    const postLine = document.createElement('div');
+    postLine.className = 'auto-launch-attached';
+    postLine.textContent = livePostLabel(row.xPost);
+    body.appendChild(postLine);
+  } else {
+    const simLine = document.createElement('div');
+    simLine.className = 'auto-launch-lore';
+    simLine.textContent = 'SIM preview socials. Nothing is posted.';
+    body.appendChild(simLine);
+  }
   card.appendChild(body);
 
-  if (liveRow) return card;
+  const actions = document.createElement('div');
+  actions.style.display = 'flex';
+  actions.style.flexDirection = 'column';
+  actions.style.gap = '6px';
   const socials = document.createElement('button');
   socials.type = 'button';
   socials.className = 'auto-launch-socials';
-  socials.textContent = 'Socials';
+  socials.textContent = liveRow ? 'Live socials' : 'SIM preview';
   socials.addEventListener('click', (event) => {
     event.stopPropagation();
     event.preventDefault();
     openAutoLaunchSocials(row.mint);
   });
-  card.appendChild(socials);
+  actions.appendChild(socials);
+  if (liveRow) {
+    const post = document.createElement('button');
+    post.type = 'button';
+    post.className = 'auto-launch-socials';
+    const posted = row.xPost && row.xPost.tweetUrl;
+    post.textContent = posted ? 'Posted' : (row.xPost && row.xPost.status === 'failed' ? 'Retry post' : 'Post now');
+    post.disabled = Boolean(posted);
+    post.addEventListener('click', (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      if (!posted) postAutoLaunchX(row.mint);
+    });
+    actions.appendChild(post);
+  } else if (row.simSiteUrl) {
+    const site = document.createElement('a');
+    site.className = 'auto-launch-socials';
+    site.href = row.simSiteUrl;
+    site.target = '_blank';
+    site.rel = 'noopener';
+    site.textContent = 'SIM site';
+    site.addEventListener('click', (event) => event.stopPropagation());
+    actions.appendChild(site);
+  }
+  card.appendChild(actions);
   return card;
+}
+
+function liveSocialsLabel(attached) {
+  const bits = [];
+  if (attached && attached.twitter) bits.push('X');
+  if (attached && attached.telegram) bits.push('Telegram');
+  if (attached && attached.website) bits.push('Website');
+  return bits.length ? `Live socials: ${bits.join(' · ')}` : 'Live socials: none attached';
+}
+
+function livePostLabel(xPost) {
+  if (xPost && xPost.tweetUrl) return `Posted live: ${xPost.tweetUrl}`;
+  if (xPost && xPost.status === 'failed') return `X post failed: ${xPost.reason || 'not posted'}`;
+  if (xPost && xPost.reason && xPost.reason !== 'X auto-post is off') return `X: ${xPost.reason}`;
+  return 'X: not posted';
+}
+
+let autoLaunchSetupAt = 0;
+async function loadAutoLaunchSetup() {
+  const el = document.getElementById('autoLaunchSiteSetup');
+  if (!el) return;
+  if (Date.now() - autoLaunchSetupAt < 60000) return;
+  autoLaunchSetupAt = Date.now();
+  try {
+    const res = await apiFetch('/api/auto-launch/setup');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Setup check failed');
+    const site = data.coinSite || {};
+    const token = site.tokenSet ? (site.tokenOk ? 'token ok' : 'token rejected') : 'token missing';
+    const repo = site.repoFound ? 'repo found' : 'repo missing';
+    const pages = site.pagesEnabled ? 'Pages enabled' : 'Pages off';
+    const base = site.baseUrl ? ` ${site.baseUrl}` : '';
+    el.textContent = `Website ${site.repo || ''}${base}: ${repo}, ${pages}, ${token}. ${site.note || ''}`.trim();
+  } catch (err) {
+    el.textContent = 'Website setup check failed.';
+  }
+}
+
+async function postAutoLaunchX(mint) {
+  if (!mint) return;
+  try {
+    const res = await apiFetch(`/api/auto-launch/x-post/${encodeURIComponent(mint)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.reason || 'X post failed');
+    const line = data.tweetUrl ? `X post: ${data.tweetUrl}` : (data.reason || 'X post skipped');
+    logTerminal(`[Auto-Launch] ${line}`);
+    showToast(line, data.posted ? 'success' : 'info');
+    loadAutoLaunchStatus();
+  } catch (err) {
+    logTerminal(`[Auto-Launch] ${err.message}`);
+    showToast(err.message, 'error');
+  }
 }
 
 function paintCollector(data) {
@@ -3452,21 +3582,73 @@ function telegramDraftText(telegram) {
   ].join('\n');
 }
 
+function showSocialsMode(live) {
+  const heading = document.getElementById('autoLaunchSocialsHeading');
+  const note = document.getElementById('autoLaunchSocialsNote');
+  const sim = document.getElementById('autoLaunchSimBlock');
+  const liveBlock = document.getElementById('autoLaunchLiveBlock');
+  if (heading) heading.textContent = live ? 'Live socials attached' : 'Socials preview (SIM)';
+  if (note) {
+    note.textContent = live
+      ? 'These are the links uploaded with the coin. This is not a SIM preview, and no draft handle was invented.'
+      : 'Local preview only. No X, Telegram, or website account is contacted.';
+  }
+  if (sim) sim.style.display = live ? 'none' : 'flex';
+  if (liveBlock) liveBlock.style.display = live ? 'block' : 'none';
+}
+
+function paintLiveSocials(data) {
+  const box = document.getElementById('autoLaunchLiveBlock');
+  if (!box) return;
+  box.replaceChildren();
+  const attached = data.attachedSocials || {};
+  const rows = [
+    ['X', attached.twitter],
+    ['Telegram', attached.telegram],
+    ['Website', attached.website]
+  ];
+  rows.forEach(([label, url]) => {
+    const line = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = `${label}: `;
+    line.appendChild(name);
+    if (url && /^https:\/\//i.test(url)) {
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = url;
+      line.appendChild(link);
+    } else {
+      line.appendChild(document.createTextNode('not attached'));
+    }
+    box.appendChild(line);
+  });
+}
+
 async function openAutoLaunchSocials(mint) {
   if (!mint) return;
   try {
     const res = await apiFetch(`/api/auto-launch/socials/${encodeURIComponent(mint)}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Socials preview was not found');
-    const preview = data.socialsPreview || {};
-    const html = preview.landing && preview.landing.html || '';
-    showAutoLaunchFrame(html);
-    const x = document.getElementById('autoLaunchXPost');
-    if (x) x.value = preview.x && preview.x.text || '';
-    const tg = document.getElementById('autoLaunchTelegram');
-    if (tg) tg.value = telegramDraftText(preview.telegram);
+    const live = data.live === true || data.simulation === false;
+    showSocialsMode(live);
     const title = document.getElementById('autoLaunchSocialsTitle');
-    if (title) title.textContent = `${preview.name || 'Coin'} · $${preview.symbol || ''} · ${String(mint).slice(0, 8)} · not posted`;
+    if (live) {
+      paintLiveSocials(data);
+      showAutoLaunchFrame('');
+      if (title) title.textContent = `${data.name || 'Coin'} · $${data.symbol || ''} · ${String(mint).slice(0, 8)} · uploaded live`;
+    } else {
+      const preview = data.socialsPreview || {};
+      const html = preview.landing && preview.landing.html || '';
+      showAutoLaunchFrame(html);
+      const x = document.getElementById('autoLaunchXPost');
+      if (x) x.value = preview.x && preview.x.text || '';
+      const tg = document.getElementById('autoLaunchTelegram');
+      if (tg) tg.value = telegramDraftText(preview.telegram);
+      if (title) title.textContent = `${preview.name || 'Coin'} · $${preview.symbol || ''} · ${String(mint).slice(0, 8)} · SIM preview, not posted`;
+    }
     const modal = document.getElementById('autoLaunchSocialsModal');
     if (modal) modal.style.display = 'flex';
   } catch (err) {

@@ -37,6 +37,8 @@ const {
   attachMetaBriefRoutes
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socialsPreview');
+const { createCoinSite, redact, DEFAULT_REPO, DEFAULT_BASE_URL } = require('./coinSite');
+const { createXPoster, readXKeys } = require('./xPost');
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
 const { createMutationLock } = require('./mutationLock');
@@ -177,6 +179,26 @@ function autoLaunchExitStatus() {
 
 let liveExit = null;
 
+function launchSecrets() {
+  const keys = readXKeys();
+  const token = String(process.env.COIN_SITE_GITHUB_TOKEN || '').trim();
+  return [...keys.secrets, token].filter(value => value.length >= 4);
+}
+
+function quiet(line) {
+  console.log(`[AutoLaunch] ${redact(line, launchSecrets())}`);
+}
+
+const xPoster = createXPoster({ log: quiet });
+const coinSite = createCoinSite({
+  token: process.env.COIN_SITE_GITHUB_TOKEN,
+  repo: process.env.COIN_SITE_REPO || DEFAULT_REPO,
+  baseUrl: process.env.COIN_SITE_BASE_URL || DEFAULT_BASE_URL,
+  fetch: (...args) => fetch(...args),
+  isLive: () => walletManager.simulationMode !== true,
+  log: quiet
+});
+
 const autoLauncher = createAutoLauncher({
   isSimulation: () => walletManager.simulationMode === true,
   onLiveArm: () => {
@@ -220,6 +242,8 @@ const autoLauncher = createAutoLauncher({
   },
   mutateVamp: (token) => vampScanner.generateVampMutation(token, 'spin'),
   subWalletLimit: () => walletManager.subWallets.length,
+  xKeysSet: () => xPoster.keysSet(),
+  rememberSimPage: (slug, html) => coinSite.rememberSim(slug, html),
   exitLadderStatus: autoLaunchExitStatus,
   ownLaunchRecords: () => safetyChecks.listOwnLaunchRecords(),
   launchLive: (spec) => executeLiveLaunch(spec, {
@@ -247,6 +271,15 @@ const autoLauncher = createAutoLauncher({
         tokens: row.tokens
       }))
     }) : null),
+    uploadMetadata: (body) => pumpfun.uploadMetadata(body),
+    fetchImage: (url) => fetchHttpsImage(url),
+    metaImagesDir: path.join(__dirname, '..', 'data', 'research', 'meta-images'),
+    publishCoinSite: (input) => coinSite.publish(input),
+    postTweet: (input) => xPoster.postTweet(input),
+    xKeysSet: () => xPoster.keysSet(),
+    postsToday: () => autoLauncher.xPostsToday(),
+    log: quiet,
+    redact: (line) => redact(line, launchSecrets()),
     broadcast
   }),
   launchSim: (spec) => executeSimLaunch(spec, {
@@ -1449,6 +1482,36 @@ app.post('/api/trading/bumper/stop', async (req, res) => {
   try {
     const stats = await tradingEngine.stopVolumeBumper();
     res.json({ success: true, bumping: false, simulated: walletManager.simulationMode, ...stats });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.get('/coin-site/:slug', (req, res) => {
+  const html = coinSite.readSim(req.params.slug);
+  if (!html) {
+    res.status(404).type('text/plain').send('No sim coin page for that mint');
+    return;
+  }
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.set('Cache-Control', 'no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.send(html);
+});
+
+app.get('/api/auto-launch/setup', async (req, res) => {
+  try {
+    const site = await coinSite.status();
+    res.json({ success: true, xKeysSet: xPoster.keysSet(), coinSite: site });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+app.post('/api/auto-launch/x-post/:mint', async (req, res) => {
+  try {
+    const result = await autoLauncher.postToX(req.params.mint);
+    res.json({ success: true, ...result });
   } catch (err) {
     sendError(res, err);
   }

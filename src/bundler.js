@@ -32,6 +32,15 @@ function simOnlyGuard(simulationOnly) {
   return isSim;
 }
 
+function mintFromArgs(args) {
+  const given = args && args.mintKeypair;
+  if (given && given.publicKey && typeof given.publicKey.toBase58 === 'function') {
+    return { mintKeypair: given, mintAddress: given.publicKey.toBase58() };
+  }
+  const mintKeypair = Keypair.generate();
+  return { mintKeypair, mintAddress: mintKeypair.publicKey.toBase58() };
+}
+
 function assertLaunchWallets(subWalletBuys) {
   if (!walletManager.masterWallet || !walletManager.masterWallet.publicKey) {
     throw new ValidationError('No master wallet is loaded');
@@ -355,8 +364,9 @@ class BundlerService {
     if (!isSim) assertLiveTrading();
     if (!isSim) this.launchLock.begin();
     try {
-    const mintKeypair = Keypair.generate();
-    const mintAddress = mintKeypair.publicKey.toBase58();
+    const minted = mintFromArgs(arguments[0]);
+    const mintKeypair = minted.mintKeypair;
+    const mintAddress = minted.mintAddress;
     if (!isSim) this.launchLock.setMint(mintAddress);
     const delaySec = Math.max(0, Math.min(10, parseFloat(subWalletDelaySec || '0') || 0));
     console.log(`[Bundler] Standard launch (no bundle) for ${tokenSymbol} (${mintAddress}). Priority fee: ${priorityFeeSol} SOL. Sub-wallet buys are not atomic and can be sniped.`);
@@ -489,8 +499,9 @@ class BundlerService {
     if (!isSim) assertLiveTrading();
     if (!isSim) this.launchLock.begin();
     try {
-    const mintKeypair = Keypair.generate();
-    const mintAddress = mintKeypair.publicKey.toBase58();
+    const minted = mintFromArgs(arguments[0]);
+    const mintKeypair = minted.mintKeypair;
+    const mintAddress = minted.mintAddress;
     if (!isSim) this.launchLock.setMint(mintAddress);
 
     console.log(`Jito tip: ${jitoTipSol} SOL`);
