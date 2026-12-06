@@ -21,8 +21,12 @@ function requiredMasterSol(cfg = config) {
   );
 }
 
-function requiredSubSol() {
-  return roundSol(TYPICAL_BUY_SOL + SUB_FEE_RESERVE_SOL);
+function requiredSubSol(cfg = config) {
+  const priority = Number(cfg && cfg.PRIORITY_FEE_SOL);
+  const fee = Number.isFinite(priority) && priority > 0 ? priority : 0;
+  // The flat reserve already covers the default priority fee. A higher fee raises it.
+  const reserve = Math.max(SUB_FEE_RESERVE_SOL, fee);
+  return roundSol(TYPICAL_BUY_SOL + reserve);
 }
 
 function walletRow({ role, index, address, liveBalance, requiredSol }) {
@@ -116,7 +120,7 @@ async function assessLiveReadiness(options = {}) {
   };
 
   const masterRequired = requiredMasterSol(cfg);
-  const subRequired = requiredSubSol();
+  const subRequired = requiredSubSol(cfg);
   const master = walletRow({
     role: 'master',
     address: book.master,

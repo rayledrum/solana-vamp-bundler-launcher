@@ -19,8 +19,10 @@ async function resolveMintTokenProgram(connection, mint) {
   if (!key) return TOKEN_PROGRAM_ID;
   if (mintProgramCache.has(key)) return mintProgramCache.get(key);
   const info = await connection.getAccountInfo(new PublicKey(key), 'confirmed');
-  const program = programFromOwner(info && info.owner);
-  mintProgramCache.set(key, program);
+  if (!info || !info.owner) return TOKEN_PROGRAM_ID;
+  const program = programFromOwner(info.owner);
+  const id = info.owner.toBase58 ? info.owner.toBase58() : String(info.owner);
+  if (id === TOKEN_2022_PROGRAM || id === CLASSIC_TOKEN_PROGRAM) mintProgramCache.set(key, program);
   return program;
 }
 
@@ -107,33 +109,61 @@ async function readMintSupply(connection, mint) {
   return result;
 }
 
+function tokenPrograms() {
+  return [TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID];
+}
+
+function accountData(info) {
+  if (!info || info.data == null) return null;
+  if (info.data.parsed) return null;
+  return info.data;
+}
+
 async function readMintTokenBalances(connection, owners, mint) {
   const list = (owners || []).map(owner => String(owner || '')).filter(Boolean);
   const balances = new Map();
   if (!list.length) return balances;
   if (connection && typeof connection.getMultipleAccountsInfo === 'function') {
     try {
-      const program = await resolveMintTokenProgram(connection, mint);
       const supply = await readMintSupply(connection, mint);
       const decimals = supply.decimals || 6;
-      const atas = list.map(owner => new PublicKey(ataAddress(owner, mint, program)));
-      const infos = await connection.getMultipleAccountsInfo(atas, 'confirmed');
-      const rawAccount = info => info == null || (info.data && !info.data.parsed);
-      if (Array.isArray(infos) && infos.length === list.length && infos.every(rawAccount)) {
+      const preferred = await resolveMintTokenProgram(connection, mint);
+      const programs = [preferred, ...tokenPrograms().filter(program => !program.equals(preferred))];
+      const found = new Map();
+      for (const program of programs) {
+        const atas = list.map(owner => new PublicKey(ataAddress(owner, mint, program)));
+        const infos = await connection.getMultipleAccountsInfo(atas, 'confirmed');
+        if (!Array.isArray(infos) || infos.length !== list.length) continue;
         list.forEach((owner, index) => {
-          const info = infos[index];
-          const raw = info && info.data ? decodeTokenAmount(info.data) : 0;
-          balances.set(owner, {
-            ui: raw / (10 ** decimals),
-            raw: String(raw),
+          const data = accountData(infos[index]);
+          if (!data) return;
+          const raw = decodeTokenAmount(data);
+          const ui = raw / (10 ** decimals);
+          const prev = found.get(owner);
+          if (!prev || ui > prev.ui) {
+            found.set(owner, {
+              ui,
+              raw: String(raw),
+              decimals,
+              programId: program.toBase58()
+            });
+          }
+        });
+        if ([...found.values()].some(row => row.ui > 0)) break;
+      }
+      if (found.size) {
+        list.forEach(owner => {
+          balances.set(owner, found.get(owner) || {
+            ui: 0,
+            raw: '0',
             decimals,
-            programId: program.toBase58()
+            programId: preferred.toBase58()
           });
         });
         return balances;
       }
     } catch (err) {
-      // Fall through to one parsed read per wallet.
+      // Fall through to a parsed read of both token programs.
     }
   }
   for (const owner of list) {
@@ -142,20 +172,42 @@ async function readMintTokenBalances(connection, owners, mint) {
   return balances;
 }
 
+async function parsedTokenAccounts(connection, owner, filter) {
+  return connection.getParsedTokenAccountsByOwner(new PublicKey(owner), filter, 'confirmed');
+}
+
 async function readOwnerTokenBalance(connection, owner, mint) {
-  const response = await connection.getParsedTokenAccountsByOwner(
-    new PublicKey(owner),
-    { mint: new PublicKey(mint) },
-    'confirmed'
-  );
+  const wanted = String(mint || '');
   let raw = 0n;
   let decimals = 6;
   let programId = null;
-  for (const item of response.value || []) {
-    const info = item.account.data.parsed.info;
-    raw += BigInt(info.tokenAmount.amount);
-    decimals = Number(info.tokenAmount.decimals) || decimals;
-    programId = item.account.owner.toBase58();
+  const seen = new Set();
+  const filters = [
+    { programId: TOKEN_2022_PROGRAM_ID },
+    { programId: TOKEN_PROGRAM_ID },
+    { mint: new PublicKey(wanted) }
+  ];
+  for (const filter of filters) {
+    let response;
+    try {
+      response = await parsedTokenAccounts(connection, owner, filter);
+    } catch (err) {
+      continue;
+    }
+    for (const item of (response && response.value) || []) {
+      const info = item && item.account && item.account.data && item.account.data.parsed && item.account.data.parsed.info;
+      if (!info) continue;
+      if (info.mint && String(info.mint) !== wanted) continue;
+      const id = item.pubkey && item.pubkey.toBase58 ? item.pubkey.toBase58() : '';
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      raw += BigInt(info.tokenAmount.amount);
+      decimals = Number(info.tokenAmount.decimals) || decimals;
+      programId = item.account.owner && item.account.owner.toBase58
+        ? item.account.owner.toBase58()
+        : (filter.programId ? filter.programId.toBase58() : programId);
+    }
+    if (raw > 0n) break;
   }
   return {
     ui: Number(raw) / (10 ** decimals),

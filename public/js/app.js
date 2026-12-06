@@ -78,6 +78,37 @@ async function apiFetch(url, options = {}) {
   return response;
 }
 
+const DESK_TRADE_TIMEOUT_MS = 120000;
+
+function deskTradeSignal() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DESK_TRADE_TIMEOUT_MS);
+  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
+function tradeTimedOut(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.timedOut || /aborted|timeout/i.test(String(err.message || ''))));
+}
+
+async function tradeFetch(url, body) {
+  try {
+    return await apiFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: deskTradeSignal()
+    });
+  } catch (err) {
+    if (tradeTimedOut(err)) {
+      const timeout = new Error('timed out before confirmation. The desk is ready again.');
+      timeout.timedOut = true;
+      throw timeout;
+    }
+    throw err;
+  }
+}
+
 function bindShellActions() {
   const call = (el, event) => {
     const name = el.dataset.fn;
@@ -244,6 +275,7 @@ function handleWsMessage(msg) {
 
     case 'SIMULATION_TOGGLED':
       noteSimulationMode(simulationModeFromUpdate(msg));
+      if (msg.payload && msg.payload.clearedSimMint) clearSimLaunchToken(msg.payload.clearedSimMint, msg.payload.message);
       loadMasterWallet();
       loadSubWallets();
       loadLiveStats();
@@ -299,18 +331,16 @@ function handleWsMessage(msg) {
       break;
 
     case 'BUY_EXECUTED':
-      logTerminal(`🟢 [Manual Buy] Bought tokens for ${msg.payload.totalSpentSol} SOL across ${msg.payload.resultsCount} wallets`);
-      showToast(`Bought tokens (+${msg.payload.totalSpentSol} SOL)`, 'success');
-      applyReportedFill(msg.payload, msg.payload.totalSpentSol);
+      announceTradeFills('Buy', msg.payload);
+      if (Number(msg.payload && msg.payload.totalSpentSol) > 0) applyReportedFill(msg.payload, msg.payload.totalSpentSol);
       loadLiveStats();
       loadMasterWallet();
       loadSubWallets();
       break;
 
     case 'SELL_EXECUTED':
-      logTerminal(`🔴 [Manual Sell] Sold ${msg.payload.pct}% | Recv: +${msg.payload.totalReceivedSol} SOL`);
-      showToast(`Sold ${msg.payload.pct}% across bundle (+${msg.payload.totalReceivedSol} SOL)`, 'warning');
-      applyReportedFill(msg.payload, msg.payload.totalReceivedSol);
+      announceTradeFills('Sell', msg.payload);
+      if (Number(msg.payload && msg.payload.totalReceivedSol) > 0) applyReportedFill(msg.payload, msg.payload.totalReceivedSol);
       loadLiveStats();
       loadMasterWallet();
       loadSubWallets();
@@ -371,6 +401,22 @@ function handleWsMessage(msg) {
     case 'PUBLIC_TRADE':
       renderTradeTick(msg.payload);
       break;
+
+    case 'TRADE_RECONCILED': {
+      const payload = msg.payload || {};
+      const side = payload.side === 'sell' ? 'Sell' : 'Buy';
+      if (payload.status === 'confirmed' && payload.signature) {
+        logTerminal(`[${side}] Landed after it was unconfirmed https://solscan.io/tx/${payload.signature}`);
+        showToast(`${side} landed after the timeout. Position updated.`, 'success');
+      } else if (payload.signature) {
+        logTerminal(`[${side}] Unconfirmed trade failed on-chain https://solscan.io/tx/${payload.signature}`);
+        showToast(`${side} that was unconfirmed failed on-chain.`, 'error');
+      }
+      loadLiveStats();
+      loadMasterWallet();
+      loadSubWallets();
+      break;
+    }
 
     case 'BALANCE_UPDATE':
       applyLiveSolUpdate(msg.payload || {});
@@ -556,6 +602,40 @@ function noteLocalSimLaunch(payload) {
   if (!payload || payload.simulation !== true || !payload.mint) return;
   if (!state.simLaunchMints) state.simLaunchMints = {};
   state.simLaunchMints[payload.mint] = true;
+}
+
+function clearSimLaunchToken(mint, message) {
+  const text = message || 'This token is a SIM launch — load a real CA to trade live';
+  if (mint) {
+    if (!state.simLaunchMints) state.simLaunchMints = {};
+    state.simLaunchMints[mint] = true;
+  }
+  if (!state.activeToken || !mint || state.activeToken === mint) {
+    state.activeToken = null;
+    state.chartToken = null;
+    const navInput = document.getElementById('navTrackCaInput');
+    if (navInput) navInput.value = '';
+    const chartCa = document.getElementById('chartManualCaInput');
+    if (chartCa) chartCa.value = '';
+    paintChartCopyButton('');
+  }
+  logTerminal(`[Live] ${text}`);
+  showToast(text, 'warning');
+}
+
+function announceTradeFills(label, payload) {
+  const notes = (typeof tradeToasts === 'function' ? tradeToasts(label, payload) : []);
+  notes.forEach(note => {
+    logTerminal(`[${label}] ${note.text}`);
+    showToast(note.text, note.type);
+  });
+}
+
+function refuseLiveSimMint() {
+  if (state.simulationMode !== false) return false;
+  if (!isLocalSimLaunch(state.activeToken)) return false;
+  showToast('This token is a SIM launch — load a real CA to trade live', 'warning');
+  return true;
 }
 
 function isLocalSimLaunch(mint) {
@@ -1672,6 +1752,10 @@ async function loadStatus() {
       document.getElementById('slotDisplay').innerText = `Slot: ${data.currentSlot.toLocaleString()}`;
     }
     if (data.limits && Number(data.limits.maxJitoTipSol) > 0) state.maxJitoTipSol = Number(data.limits.maxJitoTipSol);
+    const feeInput = document.getElementById('launchPriorityFee');
+    if (feeInput && document.activeElement !== feeInput && data.limits && Number.isFinite(Number(data.limits.priorityFeeSol))) {
+      feeInput.value = String(data.limits.priorityFeeSol);
+    }
     if (data.rpc) paintRpcStatus(data.rpc);
     loadLiveReadiness();
     const rpcRes = await apiFetch('/api/rpc/status');
@@ -1699,6 +1783,7 @@ async function toggleSimulation(enable) {
       return;
     }
     noteSimulationMode(simulationModeFromUpdate(data));
+    if (data.clearedSimMint) clearSimLaunchToken(data.clearedSimMint, data.message);
     loadLiveReadiness();
     loadMasterWallet();
     loadSubWallets();
@@ -1768,47 +1853,80 @@ function getTargetAddresses(targetMode) {
   return all;
 }
 
-function collectSignatures(data, into = []) {
+function rowUnconfirmed(row) {
+  return Boolean(row && (row.unconfirmed || /^unconfirmed/i.test(String(row.status || ''))));
+}
+
+function flattenTradeRows(data, into = []) {
   (data && data.results || []).forEach(row => {
     if (!row) return;
-    if (row.txSignature) into.push(row.txSignature);
-    if (row.results) collectSignatures(row, into);
+    if (row.results) flattenTradeRows(row, into);
+    else into.push(row);
+  });
+  return into;
+}
+
+function collectSignatures(data, into = []) {
+  flattenTradeRows(data).forEach(row => {
+    if (row.txSignature && !rowUnconfirmed(row) && /success/i.test(String(row.status || ''))) into.push(row.txSignature);
   });
   return into;
 }
 
 function tradeFailureText(data) {
-  if (data && data.error) return String(data.error);
-  const lines = [];
-  const walk = (rows) => (rows || []).forEach(row => {
-    if (!row) return;
-    if (row.results) walk(row.results);
-    else if (row.status && !/success/i.test(String(row.status))) lines.push(String(row.status));
+  const rows = flattenTradeRows(data);
+  const hard = rows.filter(row => {
+    const status = String(row.status || '');
+    if (!status || rowUnconfirmed(row) || row.skipped || /^skipped:/i.test(status)) return false;
+    return !/success/i.test(status);
   });
-  walk(data && data.results);
-  return lines.join('; ') || 'Trade failed with no error message';
+  if (hard.length) return hard.map(row => String(row.status)).join('; ');
+  if (data && data.error && !/^unconfirmed/i.test(String(data.error))) return String(data.error);
+  return hard.map(row => String(row.status)).join('; ') || 'Trade failed with no error message';
 }
 
 async function finishTrade(label, res) {
   const data = await res.json().catch(() => ({}));
-  const failed = !res.ok || data.success === false;
+  const rows = flattenTradeRows(data);
+  const unconfirmed = rows.filter(rowUnconfirmed);
+  const skipped = rows.filter(row => row.skipped || /^skipped:/i.test(String(row.status || '')));
   const sigs = collectSignatures(data);
+  const hard = rows.filter(row => {
+    const status = String(row.status || '');
+    if (!status || rowUnconfirmed(row) || row.skipped || /^skipped:/i.test(status)) return false;
+    return !/success/i.test(status);
+  });
+  const failed = hard.length > 0 || ((!res.ok || data.success === false) && unconfirmed.length === 0 && sigs.length === 0 && !data.noop && !data.simulation);
   if (sigs.length) {
     sigs.forEach(sig => logTerminal(`[${label}] Confirmed https://solscan.io/tx/${sig}`));
     showToast(`${label} confirmed. Solscan: https://solscan.io/tx/${sigs[0]}`, 'success');
+  }
+  if (unconfirmed.length) {
+    const sig = unconfirmed.find(row => row.txSignature);
+    const link = sig ? ` https://solscan.io/tx/${sig.txSignature}` : '';
+    logTerminal(`[${label}] Unconfirmed.${link} A late landing will update the position.`);
+    showToast(`${label} unconfirmed. The desk is ready; a late landing will update the position.`, 'warning');
+  }
+  if (skipped.length && !sigs.length && !unconfirmed.length) {
+    const message = data.message || skipped.map(row => row.status).filter(Boolean).join('; ');
+    logTerminal(`[${label}] ${message}`);
+    showToast(`${label}: ${message}`, 'warning');
   }
   if (failed) {
     const message = tradeFailureText(data);
     logTerminal(`[${label}] Failed: ${message}`);
     showToast(`${label} failed: ${message}`, 'error');
-  } else if (!sigs.length && data.simulation) {
+  } else if (!sigs.length && !unconfirmed.length && !skipped.length && data.simulation) {
     logTerminal(`[${label}] Simulated. No chain transaction was sent.`);
     showToast(`${label} simulated`, 'info');
-  } else if (!sigs.length) {
+  } else if (!sigs.length && !unconfirmed.length && !skipped.length && data.noop) {
+    logTerminal(`[${label}] ${data.message || 'No tokens to sell.'}`);
+    showToast(`${label}: ${data.message || 'No tokens to sell.'}`, 'info');
+  } else if (!sigs.length && !unconfirmed.length && !skipped.length) {
     logTerminal(`[${label}] Finished with no transaction signature.`);
     showToast(`${label} finished with no signature`, 'warning');
   }
-  if (!failed || sigs.length) {
+  if (!failed || sigs.length || unconfirmed.length) {
     loadLiveStats();
     loadMasterWallet();
     loadSubWallets();
@@ -1817,6 +1935,7 @@ async function finishTrade(label, res) {
 }
 
 async function executeManualBuy() {
+  if (refuseLiveSimMint()) return;
   if (!state.activeToken) {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
@@ -1837,11 +1956,7 @@ async function executeManualBuy() {
   showToast('Buy pending…', 'info');
 
   try {
-    const res = await apiFetch('/api/trading/buy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ solAmount, walletAddresses })
-    });
+    const res = await tradeFetch('/api/trading/buy', { solAmount, walletAddresses });
     await finishTrade('Buy', res);
   } catch (err) {
     logTerminal(`[Buy] Failed: ${err.message}`);
@@ -1854,6 +1969,7 @@ async function executeManualBuy() {
 }
 
 async function executeManualSell() {
+  if (refuseLiveSimMint()) return;
   if (!state.activeToken) {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
@@ -1874,11 +1990,7 @@ async function executeManualSell() {
   showToast('Sell pending…', 'info');
 
   try {
-    const res = await apiFetch('/api/trading/sell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pct, walletAddresses })
-    });
+    const res = await tradeFetch('/api/trading/sell', { pct, walletAddresses });
     await finishTrade('Sell', res);
   } catch (err) {
     logTerminal(`[Sell] Failed: ${err.message}`);
@@ -1891,14 +2003,11 @@ async function executeManualSell() {
 }
 
 async function executeInlineBuy(address, solAmount = 0.1) {
+  if (refuseLiveSimMint()) return;
   logTerminal(`[Buy] Pending ${solAmount} SOL for ${address}`);
   showToast(`Buy pending for ${address.slice(0, 6)}…`, 'info');
   try {
-    const res = await apiFetch('/api/trading/buy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ solAmount, walletAddresses: [address] })
-    });
+    const res = await tradeFetch('/api/trading/buy', { solAmount, walletAddresses: [address] });
     await finishTrade('Buy', res);
   } catch (err) {
     logTerminal(`[Buy] Failed: ${err.message}`);
@@ -1907,14 +2016,11 @@ async function executeInlineBuy(address, solAmount = 0.1) {
 }
 
 async function executeInlineSell(address, pct = 100) {
+  if (refuseLiveSimMint()) return;
   logTerminal(`[Sell] Pending ${pct}% from ${address}`);
   showToast(`Sell pending for ${address.slice(0, 6)}…`, 'info');
   try {
-    const res = await apiFetch('/api/trading/sell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pct, walletAddresses: [address] })
-    });
+    const res = await tradeFetch('/api/trading/sell', { pct, walletAddresses: [address] });
     await finishTrade('Sell', res);
   } catch (err) {
     logTerminal(`[Sell] Failed: ${err.message}`);
@@ -1927,11 +2033,7 @@ async function executeCascadeExit() {
   logTerminal('[Cascade] Pending staggered sell');
   showToast('Cascade pending…', 'info');
   try {
-    const res = await apiFetch('/api/trading/cascade-sell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ delayMs: 800, pct: 100 })
-    });
+    const res = await tradeFetch('/api/trading/cascade-sell', { delayMs: 800, pct: 100 });
     await finishTrade('Cascade', res);
   } catch (err) {
     logTerminal(`[Cascade] Failed: ${err.message}`);
@@ -1940,15 +2042,12 @@ async function executeCascadeExit() {
 }
 
 async function executePanicDumpAll() {
+  if (refuseLiveSimMint()) return;
   if (!confirm('PANIC DUMP ALL: Emergency exit 100% of all tokens across all wallets immediately?')) return;
   logTerminal('[Panic] Pending 100% sell');
   showToast('Panic sell pending…', 'warning');
   try {
-    const res = await apiFetch('/api/trading/sell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pct: 100 })
-    });
+    const res = await tradeFetch('/api/trading/sell', { pct: 100 });
     await finishTrade('Panic', res);
   } catch (err) {
     logTerminal(`[Panic] Failed: ${err.message}`);
@@ -2035,6 +2134,7 @@ function handleDelayInputChange(val) {
 window.handleDelayInputChange = handleDelayInputChange;
 
 async function executeMatrixBuy() {
+  if (refuseLiveSimMint()) return;
   if (!state.activeToken) {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
@@ -2060,11 +2160,7 @@ async function executeMatrixBuy() {
       // Step 1: Dev buys immediately
       logTerminal(`[Buy] Pending dev wallet ${solAmount} SOL, then ${delaySec}s before sub-wallets`);
       showToast('Buy pending…', 'info');
-      const devRes = await apiFetch('/api/trading/buy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ solAmount, walletAddresses: [state.masterWallet.address] })
-      });
+      const devRes = await tradeFetch('/api/trading/buy', { solAmount, walletAddresses: [state.masterWallet.address] });
       const devData = await finishTrade('Buy', devRes);
       if (!devRes.ok || devData.success === false) return;
 
@@ -2074,20 +2170,12 @@ async function executeMatrixBuy() {
       // Step 3: Sub-wallets buy
       logTerminal(`[Multi-Buy] Firing ${subTargets.length} sub-wallets buy after ${delaySec}s delay...`);
       logTerminal(`[Buy] Pending ${subTargets.length} sub-wallet buy(s)`);
-      const res = await apiFetch('/api/trading/buy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ solAmount, walletAddresses: subTargets })
-      });
+      const res = await tradeFetch('/api/trading/buy', { solAmount, walletAddresses: subTargets });
       await finishTrade('Buy', res);
     } else {
       logTerminal(`[Buy] Pending ${solAmount} SOL across ${walletAddresses.length} wallet(s)`);
       showToast('Buy pending…', 'info');
-      const res = await apiFetch('/api/trading/buy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ solAmount, walletAddresses })
-      });
+      const res = await tradeFetch('/api/trading/buy', { solAmount, walletAddresses });
       await finishTrade('Buy', res);
     }
   } catch (err) {
@@ -2102,6 +2190,7 @@ async function executeMatrixBuy() {
 }
 
 async function executeMatrixSell() {
+  if (refuseLiveSimMint()) return;
   if (!state.activeToken) {
     return showToast('No active token is currently selected! Launch or track a CA first.', 'warning');
   }
@@ -2120,11 +2209,7 @@ async function executeMatrixSell() {
   try {
     logTerminal(`[Sell] Pending ${pct}% from ${walletAddresses.length} wallet(s)`);
     showToast('Sell pending…', 'info');
-    const res = await apiFetch('/api/trading/sell', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pct, walletAddresses })
-    });
+    const res = await tradeFetch('/api/trading/sell', { pct, walletAddresses });
     await finishTrade('Sell', res);
   } catch (err) {
     logTerminal(`[Sell] Failed: ${err.message}`);
@@ -2325,7 +2410,47 @@ function renderTradingWalletsTable(wallets) {
   if (window.lucide) lucide.createIcons();
 }
 
+function paintChartCopyButton(mint) {
+  const button = document.getElementById('chartCopyCaBtn');
+  if (!button) return;
+  const text = String(mint || '').trim();
+  button.dataset.mint = text;
+  button.style.display = text ? 'inline-flex' : 'none';
+  if (!text) {
+    const label = document.getElementById('chartCopyCaLabel');
+    if (label) label.textContent = '';
+    button.title = 'Copy mint address';
+  }
+}
+
+function copyActiveMint() {
+  const button = document.getElementById('chartCopyCaBtn');
+  const mint = (button && button.dataset.mint) || state.chartToken || state.activeToken || '';
+  if (!mint) return;
+  const markCopied = () => {
+    const label = document.getElementById('chartCopyCaLabel');
+    if (label) label.textContent = 'Copied';
+    if (button) button.title = 'Copied';
+    setTimeout(() => {
+      if (label) label.textContent = '';
+      if (button && button.dataset.mint) button.title = 'Copy mint address';
+    }, 1200);
+  };
+  const write = () => {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(mint).then(markCopied).catch(() => {
+        if (fallbackCopyText(mint, 'CA')) markCopied();
+      });
+      return;
+    }
+    if (fallbackCopyText(mint, 'CA')) markCopied();
+  };
+  write();
+}
+window.copyActiveMint = copyActiveMint;
+
 function updateActiveTokenUi(mint) {
+  paintChartCopyButton(mint);
   if (!mint) return;
   const navInput = document.getElementById('navTrackCaInput');
   if (navInput) navInput.value = mint;
@@ -3947,6 +4072,8 @@ async function executeDrainSol() {
       showToast(`Reclaimed ${data.drainedSol} SOL to Master!`, 'success');
       loadMasterWallet();
       loadSubWallets();
+    } else {
+      throw new Error(data.error || 'Drain failed');
     }
   } catch (e) {
     showToast('Drain error: ' + e.message, 'error');
@@ -4500,13 +4627,22 @@ function fallbackCopyText(text, label) {
   try {
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    const ok = document.execCommand('copy');
     document.body.removeChild(ta);
+    if (!ok) {
+      showToast('Failed to copy', 'error');
+      return false;
+    }
     showToast(`Copied ${label} to clipboard!`, 'info');
-  } catch(e) {
+    return true;
+  } catch (e) {
     showToast('Failed to copy', 'error');
+    return false;
   }
 }
 

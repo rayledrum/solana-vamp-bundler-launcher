@@ -653,8 +653,30 @@ function createSafetyChecks(options = {}) {
         symbol,
         name
       };
+    } else if (meta && meta.simulated === false) {
+      delete data.simulated[mint];
     }
     writeJson(launchedFile, { mints: data.mints, simulated: data.simulated, identities: data.identities });
+  }
+
+  function clearSimLaunch(mint) {
+    if (!mint || !isSimLaunch(mint)) return false;
+    const data = loadLaunched();
+    delete data.simulated[mint];
+    writeJson(launchedFile, { mints: data.mints, simulated: data.simulated, identities: data.identities });
+    cache.delete(String(mint));
+    return true;
+  }
+
+  async function mintExistsOnChain(mint) {
+    if (!connection || typeof connection.getAccountInfo !== 'function') return null;
+    try {
+      const info = await connection.getAccountInfo(new PublicKey(mint), 'confirmed');
+      if (!info || !info.owner || typeof info.owner.equals !== 'function') return false;
+      return info.owner.equals(TOKEN_PROGRAM_ID) || info.owner.equals(TOKEN_2022_PROGRAM_ID);
+    } catch (err) {
+      return null;
+    }
   }
 
   function simLaunchReport(mint) {
@@ -850,9 +872,13 @@ function createSafetyChecks(options = {}) {
     const key = String(mint || '').trim();
     if (!key) throw new Error('A mint is required');
     if (isSimLaunch(key)) {
-      const row = simLaunchReport(key);
-      cache.set(key, { at: Date.now(), report: row });
-      return row;
+      const exists = await mintExistsOnChain(key);
+      if (exists === true) clearSimLaunch(key);
+      else {
+        const row = simLaunchReport(key);
+        cache.set(key, { at: Date.now(), report: row });
+        return row;
+      }
     }
     const cached = cache.get(key);
     if (cached && Date.now() - cached.at < ttlMs) return cached.report;
@@ -1161,6 +1187,8 @@ function createSafetyChecks(options = {}) {
     buyBlockReason,
     isOwnLaunch,
     isSimLaunch,
+    clearSimLaunch,
+    mintExistsOnChain,
     simLaunchMeta,
     simLaunchChart,
     listOwnLaunches,
