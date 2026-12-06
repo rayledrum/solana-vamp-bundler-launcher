@@ -6,7 +6,8 @@ const { ValidationError, bundleTipCount } = require('./validation');
 const { isBlockedAddress, blockReason } = require('./walletBlocklist');
 const { freshState } = require('./research/exitLadder');
 const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow, publicAttached, buildLiveXPost } = require('./socialsPreview');
-const { socialSetting, prepareLiveMetadata, resolveLaunchImage, isHttpsUri } = require('./launchMetadata');
+const { socialSetting, prepareLiveMetadata, resolveLaunchImage, resolveAttachedSocials, isHttpsUri } = require('./launchMetadata');
+const { buildTokenMetadata, validateMetadataImage } = require('./metadataUpload');
 const { renderCoinPage } = require('./coinSite');
 const { publicXStatus } = require('./xPost');
 const { topRisingCluster } = require('./research/metaSummary');
@@ -667,6 +668,8 @@ async function attachCoinWebsite(spec, image, deps) {
   const mintKeypair = Keypair.generate();
   const plannedMint = mintKeypair.publicKey.toBase58();
   const next = { ...spec, mintKeypair, plannedMint };
+  const socials = resolveAttachedSocials(spec);
+  const raster = image && image.buffer ? validateMetadataImage(image.buffer) : { ok: false };
   try {
     const published = await deps.publishCoinSite({
       name: spec.name,
@@ -674,13 +677,30 @@ async function attachCoinWebsite(spec, image, deps) {
       description: spec.description || '',
       mint: plannedMint,
       twitter: spec.defaultSocials && spec.defaultSocials.twitter,
-      image: image && image.buffer ? { buffer: image.buffer, fileName: image.fileName, mime: image.mime } : null
+      image: image && image.buffer ? { buffer: image.buffer, fileName: image.fileName, mime: image.mime } : null,
+      // Raster logos are committed with the page. The metadata JSON is the
+      // following commit so its image URL can name that logo SHA. SVG badges
+      // are rasterized later by the upload chain, which has no logo SHA yet.
+      buildMetadata: raster.ok && raster.converted !== true
+        ? (imageUrl, pageUrl) => buildTokenMetadata({
+          name: spec.name,
+          symbol: spec.symbol,
+          description: spec.description || '',
+          image: imageUrl,
+          twitter: socials.twitter,
+          telegram: socials.telegram,
+          website: pageUrl
+        })
+        : undefined
     });
     const url = published && published.url;
     if (!isHttpsUri(url)) throw new Error('coin website publish returned no https URL');
     const note = `website committed at ${url}. Pages can take about a minute to show it; the launch does not wait`;
     safeLine(deps, note);
-    return { spec: { ...next, publishedWebsite: url, omitWebsite: false }, note };
+    const committedMetadata = published && isHttpsUri(published.metadataUri)
+      ? { metadataUri: String(published.metadataUri).trim(), sha: published.metadataSha || null, provider: 'github' }
+      : null;
+    return { spec: { ...next, publishedWebsite: url, omitWebsite: false, committedMetadata }, note };
   } catch (err) {
     const message = clean(deps, err && err.message ? err.message : 'coin website publish failed');
     if (spec.requireWebsite === true) {
@@ -791,6 +811,12 @@ async function executeLiveLaunch(spec, deps) {
     }
     const working = site.spec || spec;
     const prepared = await prepareLiveMetadata(working, { ...deps, preparedImage: image });
+    if (prepared.ok) {
+      const via = prepared.metadataProvider
+        ? ` via ${prepared.metadataProvider}${prepared.metadataReused ? ' (coin-site commit)' : ''}`
+        : '';
+      safeLine(deps, `metadata uploaded${via}: ${prepared.metadataUri}`);
+    }
     if (!prepared.ok) {
       return {
         success: false,
@@ -905,6 +931,7 @@ async function executeLiveLaunch(spec, deps) {
       curveSol: Number.isFinite(curveSol) ? curveSol : null,
       launchMode: spec.launchMode,
       metadataUri: prepared.metadataUri,
+      metadataProvider: prepared.metadataProvider || null,
       attachedSocials: prepared.attachedSocials,
       siteNote: site.note || null,
       xPost
@@ -1153,6 +1180,7 @@ function createAutoLauncher(deps = {}) {
         exitNote: liveLaunch ? (decision.exitNote || null) : null,
         launchMode: state.config.launchMode,
         metadataUri: liveLaunch ? (decision.metadataUri || null) : null,
+        metadataProvider: liveLaunch ? (decision.metadataProvider || null) : null,
         attachedSocials: liveLaunch ? (decision.attachedSocials || null) : null,
         xPost: liveLaunch && decision.xPost ? {
           status: decision.xPost.status || null,
@@ -1496,6 +1524,7 @@ function createAutoLauncher(deps = {}) {
       });
     }
     const notes = [];
+    if (out.metadataProvider) notes.push(`metadata via ${out.metadataProvider}`);
     if (out.siteNote) notes.push(out.siteNote);
     if (out.xPost && out.xPost.tweetUrl) notes.push(`X: ${out.xPost.tweetUrl}`);
     else if (out.xPost && out.xPost.reason && spec.autoPostX === true) notes.push(out.xPost.reason);
@@ -1517,6 +1546,7 @@ function createAutoLauncher(deps = {}) {
       image: spec.image || null,
       imageFile: spec.imageFile || null,
       metadataUri: out.metadataUri || null,
+      metadataProvider: out.metadataProvider || null,
       attachedSocials: out.attachedSocials || null,
       xPost: out.xPost || null,
       fromBrief: spec.fromBrief === true,
@@ -1913,6 +1943,7 @@ function createAutoLauncher(deps = {}) {
         symbol: row.symbol || '',
         description: row.description || '',
         metadataUri: row.metadataUri || null,
+        metadataProvider: row.metadataProvider === 'pinata' || row.metadataProvider === 'github' ? row.metadataProvider : null,
         attachedSocials: publicAttached(row.attachedSocials)
       };
     }

@@ -42,6 +42,14 @@ function projectBase(owner, repo, configured) {
   return `https://${owner}.github.io/${repo}`;
 }
 
+function logoAssetName(fileName) {
+  const raw = String(fileName || '').toLowerCase();
+  if (raw.endsWith('.jpg') || raw.endsWith('.jpeg')) return 'logo.jpg';
+  if (raw.endsWith('.gif')) return 'logo.gif';
+  if (raw.endsWith('.webp')) return 'logo.webp';
+  return 'logo.png';
+}
+
 function imageSrc(image) {
   if (!image) return '';
   if (typeof image === 'string') {
@@ -61,7 +69,9 @@ function renderCoinPage(input = {}) {
   const description = String(input.description || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const twitter = optionalSocialUrl('twitter', input.twitter || input.xUrl || '');
   const useFile = input.preview !== true && input.image && (input.image.buffer || input.image.file === true);
-  const src = useFile ? 'logo.png' : imageSrc(input.image);
+  const src = useFile
+    ? logoAssetName(input.imageFileName || (input.image && input.image.fileName))
+    : imageSrc(input.image);
   const pump = mint ? `https://pump.fun/coin/${mint}` : '';
   const dex = mint ? `https://dexscreener.com/solana/${mint}` : '';
   const img = src ? `<img class="logo" alt="" src="${escapeHtml(src)}">` : '';
@@ -218,6 +228,15 @@ function createGitHubPages(options = {}) {
     if (saved.status !== 200 && saved.status !== 201) {
       throw new Error(`GitHub write failed (${saved.status})`);
     }
+    let commitSha = '';
+    try {
+      if (typeof saved.json === 'function') {
+        const json = await saved.json();
+        const value = json && json.commit && json.commit.sha;
+        if (typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)) commitSha = value.toLowerCase();
+      }
+    } catch (err) { /* a page publish still counts when the response has no commit sha */ }
+    return { sha: commitSha, path: filePath };
   }
 
   async function publish(input) {
@@ -227,11 +246,14 @@ function createGitHubPages(options = {}) {
     const mint = input && input.mint;
     const slug = coinSlug(mint);
     if (!slug) throw new Error('coin website needs a mint');
+    const logoFile = logoAssetName(input.image && input.image.fileName);
     let imageOk = false;
+    let logoSha = '';
     if (input.image && input.image.buffer) {
       try {
-        await putContents(`${slug}/logo.png`, input.image.buffer, `Add ${input.symbol || 'coin'} image`);
+        const saved = await putContents(`${slug}/${logoFile}`, input.image.buffer, `Add ${input.symbol || 'coin'} image`);
         imageOk = true;
+        logoSha = saved && saved.sha ? saved.sha : '';
       } catch (err) {
         safeLog(`coin image skipped: ${err.message}`);
       }
@@ -243,20 +265,55 @@ function createGitHubPages(options = {}) {
       mint,
       twitter: input.twitter,
       preview: false,
-      image: imageOk ? { file: true } : null
+      imageFileName: imageOk ? logoFile : '',
+      image: imageOk ? { file: true, fileName: logoFile } : null
     });
     await putContents(`${slug}/index.html`, Buffer.from(page.html, 'utf8'), `Add ${input.symbol || 'coin'} page`);
     const url = `${base}/${slug}/`;
+    let metadataUri = null;
+    let metadataSha = null;
+    // The logo commit SHA cannot be embedded in a file inside that same commit.
+    // metadata.json is the next commit and points its image field at the logo SHA.
+    if (imageOk && logoSha && parsed && typeof input.buildMetadata === 'function') {
+      try {
+        const imageUrl = `https://raw.githubusercontent.com/${parsed.full}/${logoSha}/${slug}/${logoFile}`;
+        const doc = input.buildMetadata(imageUrl, url);
+        if (!doc || typeof doc !== 'object') throw new Error('metadata document was empty');
+        const saved = await putContents(
+          `${slug}/metadata.json`,
+          Buffer.from(JSON.stringify(doc)),
+          `Add ${input.symbol || 'coin'} metadata`
+        );
+        if (saved && saved.sha) {
+          metadataSha = saved.sha;
+          metadataUri = `https://raw.githubusercontent.com/${parsed.full}/${saved.sha}/${slug}/metadata.json`;
+        }
+      } catch (err) {
+        safeLog(`coin metadata skipped: ${err.message}`);
+      }
+    }
     // The Contents API commit is the publish. GitHub Pages takes about
     // 30-60s to serve the new path. Do not GET the Pages URL or poll builds.
+    // raw.githubusercontent.com pinned to the commit SHA serves immediately.
     safeLog(`coin website committed ${url}. Pages can take about a minute to show it; the launch does not wait.`);
-    return { url, slug, provider: 'github-pages', committed: true };
+    return {
+      url,
+      slug,
+      provider: 'github-pages',
+      committed: true,
+      metadataUri,
+      metadataSha,
+      logoSha: logoSha || null
+    };
   }
 
   return {
     id: 'github-pages',
     status,
     publish,
+    putFile: putContents,
+    repoFull() { return parsed ? parsed.full : null; },
+    tokenSet() { return Boolean(token); },
     pageUrl(slug) { return `${base}/${coinSlug(slug)}/`; }
   };
 }
@@ -277,6 +334,16 @@ function createCoinSite(options = {}) {
     },
     status() { return provider.status(); },
     publish(input) { return provider.publish(input); },
+    writeFile(filePath, bytes, message) {
+      if (typeof provider.putFile !== 'function') throw new Error('metadata file storage is not configured');
+      return provider.putFile(filePath, bytes, message);
+    },
+    repo() {
+      return typeof provider.repoFull === 'function' ? provider.repoFull() : null;
+    },
+    tokenSet() {
+      return typeof provider.tokenSet === 'function' && provider.tokenSet() === true;
+    },
     pageUrl(slug) { return provider.pageUrl(slug); }
   };
 }

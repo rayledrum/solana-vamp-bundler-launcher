@@ -69,7 +69,7 @@ This desk runs on **100% free or free-tier connections**:
 - **Helius RPC:** Set `HELIUS_API_KEY` or `HELIUS_RPC_URL` in `.env`. The server does not ship with an API key. Live mode refuses to start without one.
 - **Jito Block Engine (Free Public API):** Bundle submission to `https://mainnet.block-engine.jito.wtf/api/v1/bundles` (only pay standard Jito miner tips).
 - **DexScreener API (100% Free):** Real-time token pairs and market data.
-- **Pump.fun IPFS Gateway (Free):** Decentralized token metadata and logo hosting.
+- **Token metadata:** Pinata when `PINATA_JWT` is set, otherwise the coin-site GitHub repo. pump.fun no longer accepts `POST /api/ipfs`.
 
 ---
 
@@ -119,4 +119,10 @@ The Auto-Launch panel shows **Connected as @username**, **X not configured**, or
 Older apps that still have OAuth 1.0a keys can leave OAuth 2.0 unset and fill `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, and `X_ACCESS_TOKEN_SECRET`. Those four are the fallback only when OAuth 2.0 is not configured. The panel then says **Connected (OAuth 1.0a)**.
 
 **GitHub Pages.** The site repo is already [rayledrum/coins](https://github.com/rayledrum/coins), public, on `main`, with Pages deploying that branch's root to https://rayledrum.github.io/coins/. Those are the defaults (`COIN_SITE_REPO` and `COIN_SITE_BASE_URL`). Create a fine-grained personal access token whose only repository is that one, with **Contents: Read and write**, and put it in `.env` as `COIN_SITE_GITHUB_TOKEN`. Check **Auto-create coin website** on the Auto-Launch panel. The setup line should read repo found, Pages enabled, and token ok. The page is committed before metadata is uploaded, and that URL is the coin's website field. A Pages deploy takes about 30–60 seconds after the commit; the launch does not wait for the page to become reachable. If the commit fails, the launch still goes out without a website unless **Require website** is on. Simulation serves the same HTML at `/coin-site/<mint>` and does not call GitHub.
+
+**Metadata upload.** Live launches need an https `tokenMetadata.uri` for the pump.fun create transaction. `POST https://pump.fun/api/ipfs` now returns HTTP 400 `Invalid Server Action request.` PumpPortal documents that upload as retired, and `frontend-api-v3.pump.fun` has no working ipfs route, so those hosts are not called. The desk tries `METADATA_PROVIDERS` (default `pinata,github`).
+
+Pinata runs only when `PINATA_JWT` is set. It pins the image with `pinFileToIPFS`, then pins JSON `{name, symbol, description, image, showName, createdOn, twitter, telegram, website}` with `pinJSONToIPFS`. The URI is `<PINATA_GATEWAY>/ipfs/<cid>`. `PINATA_GATEWAY` defaults to `https://ipfs.io`.
+
+GitHub is the fallback and reuses `COIN_SITE_GITHUB_TOKEN` / `COIN_SITE_REPO`. No extra key is required when that token is already set. It commits `<slug>/logo.<ext>` and `<slug>/metadata.json`. The metadata URI is `https://raw.githubusercontent.com/<repo>/<sha>/<slug>/metadata.json`, and the JSON `image` field is the same host pinned to the logo commit's SHA. Those raw URLs serve immediately and do not wait on Pages. When **Auto-create coin website** is on, the logo and metadata files are written in that same publish, before the mint keypair is used in the create transaction. Otherwise the slug is chosen before a mint exists and does not depend on one. Images must be png, jpg, gif, or webp and at most 15MB. A generated SVG badge is rasterized to PNG first. The launch log and the auto-launch card name the provider that succeeded (`pinata` or `github`). If every provider fails, live mode refuses the launch. Simulation still does not upload and still uses a local placeholder.
 

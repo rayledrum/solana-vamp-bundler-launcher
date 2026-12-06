@@ -229,6 +229,14 @@ async function prepareLiveMetadata(spec, deps = {}) {
     return { ok: false, reason: 'Live auto-launch refused: metadata upload is not configured' };
   }
   const { socials, payload } = metadataPayload(spec, image);
+  if (spec && spec.committedMetadata && isHttpsUri(spec.committedMetadata.metadataUri)) {
+    payload.committedMetadata = {
+      metadataUri: String(spec.committedMetadata.metadataUri).trim(),
+      sha: spec.committedMetadata.sha || null,
+      provider: 'github'
+    };
+  }
+  if (spec && spec.plannedMint) payload.slug = spec.plannedMint;
   let uploaded;
   try {
     uploaded = await deps.uploadMetadata(payload);
@@ -240,9 +248,14 @@ async function prepareLiveMetadata(spec, deps = {}) {
   if (!isHttpsUri(uri)) {
     return { ok: false, reason: 'Live auto-launch refused: metadata upload returned no https URI' };
   }
+  const provider = uploaded && (uploaded.provider === 'pinata' || uploaded.provider === 'github')
+    ? uploaded.provider
+    : null;
   return {
     ok: true,
     metadataUri: String(uri).trim(),
+    metadataProvider: provider,
+    metadataReused: Boolean(uploaded && uploaded.reused),
     imageSource: image.source,
     attachedSocials: {
       twitter: socials.twitter || null,

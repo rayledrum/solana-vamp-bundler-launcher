@@ -121,11 +121,22 @@ app.get('/socials.html', (req, res) => {
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.use('/api', requireApiToken);
 
+const { METADATA_IMAGE_MAX_BYTES } = require('./metadataUpload');
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
-  limits: { fileSize: 5 * 1024 * 1024 }
+  limits: { fileSize: METADATA_IMAGE_MAX_BYTES }
 });
+
+function uploadLogo(req, res, next) {
+  upload.single('logo')(req, res, (err) => {
+    if (!err) return next();
+    const tooBig = err && err.code === 'LIMIT_FILE_SIZE';
+    err.statusCode = 400;
+    if (tooBig) err.message = 'image exceeds the 15MB limit';
+    sendError(res, err);
+  });
+}
 
 function broadcast(data) {
   const payload = JSON.stringify(data);
@@ -184,7 +195,8 @@ const xTokenFile = path.join(__dirname, '..', 'data', 'x-oauth2-tokens.json');
 function launchSecrets() {
   const keys = readXKeys(process.env, { tokenFile: xTokenFile });
   const token = String(process.env.COIN_SITE_GITHUB_TOKEN || '').trim();
-  return [...keys.secrets, token].filter(value => value.length >= 4);
+  const pinata = String(process.env.PINATA_JWT || '').trim();
+  return [...keys.secrets, token, pinata].filter(value => value.length >= 4);
 }
 
 function quiet(line) {
@@ -891,7 +903,7 @@ app.post('/api/wallets/reclaim-rent', withGlobalLock('reclaim-rent', async (req,
   res.json(result);
 }));
 
-app.post('/api/launch/upload-meta', upload.single('logo'), async (req, res) => {
+app.post('/api/launch/upload-meta', uploadLogo, async (req, res) => {
   try {
     const { name, symbol, description, twitter, telegram, website, imageUrl } = req.body || {};
     if (!name || !symbol) {
@@ -960,6 +972,9 @@ app.post('/api/launch/execute', withGlobalLock('launch', async (req, res) => {
   const { tokenName, tokenSymbol, tokenDescription, tokenMetadataUri } = body;
   if (!tokenName || !tokenSymbol) {
     throw new ValidationError('Token Name and Symbol are required');
+  }
+  if (walletManager.simulationMode !== true && !tokenMetadataUri) {
+    throw new ValidationError('Live launch refused: metadata upload returned no https URI');
   }
   if (tokenMetadataUri) {
     let metadataUrl;
