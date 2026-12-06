@@ -67,6 +67,7 @@
     state.suspect = null;
     state.lastGoodAt = null;
     state.lastTickAt = null;
+    state.lastReceiptAt = null;
     state.watchedAt = now;
     return state;
   }
@@ -117,6 +118,20 @@
     if (stamp >= 1e9 && stamp < 1e12) stamp *= 1000;
     if (stamp > now + SKEW_MS) return now;
     return stamp;
+  }
+
+  function tickAge(state, now) {
+    if (!state || state.simulated === true) return null;
+    const at = state.lastReceiptAt;
+    if (at == null || !Number.isFinite(Number(now))) return null;
+    return Math.max(0, Number(now) - Number(at));
+  }
+
+  function formatTickAge(ms) {
+    if (ms == null || !Number.isFinite(Number(ms))) return '';
+    const age = Math.max(0, Number(ms));
+    if (age < 10000) return `${(age / 1000).toFixed(1)}s`;
+    return `${Math.round(age / 1000)}s`;
   }
 
   function feedStatus(state, now) {
@@ -185,6 +200,8 @@
     noteConnection,
     consider,
     isReconnecting,
+    tickAge,
+    formatTickAge,
     feedStatus,
     reservesPrice,
     positive

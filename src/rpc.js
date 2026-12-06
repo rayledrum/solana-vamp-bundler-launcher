@@ -12,7 +12,8 @@ const RATE_FAILOVER_MS = 30 * 1000;
 const WS_COOLDOWN_MS = 30 * 60 * 1000;
 const WS_FAILS_BEFORE_COOLDOWN = 3;
 const PUBLIC_WS_URL = 'wss://api.mainnet.solana.com';
-const ACCOUNT_POLL_MS = 2000;
+const ACCOUNT_POLL_MS = 400;
+const CHART_STALL_MS = 800;
 const RATE_RETRIES = 3;
 const MAX_LOG_SUBS = 8;
 const LIVE_TRADING_PAUSED = 'Live trading paused: only public RPC available';
@@ -284,6 +285,9 @@ function createRpcPool(options = {}) {
   const sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const rateRetries = options.rateRetries == null ? RATE_RETRIES : options.rateRetries;
   const rateSustainedMs = options.rateSustainedMs == null ? RATE_SUSTAINED_MS : options.rateSustainedMs;
+  const armTimer = options.armTimer === true;
+  const pollMs = options.pollMs == null ? ACCOUNT_POLL_MS : options.pollMs;
+  const stallMs = options.stallMs == null ? CHART_STALL_MS : options.stallMs;
   const usingDefaultConnect = options.connect == null;
   const providers = (options.providers || providersFromConfig()).map(row => {
     const rps = row.rps != null ? row.rps : defaultRps(row.name);
@@ -564,13 +568,17 @@ function createRpcPool(options = {}) {
 
   const lastWsError = new Map();
   let pollTimer = null;
-  let watch = { clients: 0, visible: true, mint: null };
+  let polling = false;
+  let watch = { clients: 0, visible: true, mint: null, chartAccounts: [] };
 
   function setWatch(next) {
     watch = {
       clients: next && next.clients != null ? Number(next.clients) || 0 : watch.clients,
       visible: next && next.visible != null ? Boolean(next.visible) : watch.visible,
-      mint: next && Object.prototype.hasOwnProperty.call(next, 'mint') ? (next.mint || null) : watch.mint
+      mint: next && Object.prototype.hasOwnProperty.call(next, 'mint') ? (next.mint || null) : watch.mint,
+      chartAccounts: next && Object.prototype.hasOwnProperty.call(next, 'chartAccounts')
+        ? (Array.isArray(next.chartAccounts) ? next.chartAccounts.map(accountKey).filter(Boolean) : [])
+        : (watch.chartAccounts || [])
     };
   }
 
@@ -682,7 +690,7 @@ function createRpcPool(options = {}) {
   }
 
   function stopPoll() {
-    if (!pollTimer) return;
+    if (subscriptions.length || !pollTimer) return;
     clearInterval(pollTimer);
     pollTimer = null;
   }
@@ -697,33 +705,155 @@ function createRpcPool(options = {}) {
     }
   }
 
-  async function pollSubscriptions() {
-    if (pickWs()) {
-      stopPoll();
-      retargetSubscriptions();
-      return;
+  function accountFingerprint(info) {
+    if (!info) return 'null';
+    const data = info.data;
+    let body = '';
+    if (typeof data === 'string') body = data;
+    else if (Buffer.isBuffer(data) || data instanceof Uint8Array) body = Buffer.from(data).toString('base64');
+    else if (Array.isArray(data)) body = String(data[0] || '');
+    else if (data && typeof data.length === 'number') {
+      try { body = Buffer.from(data).toString('base64'); } catch (err) { body = String(data.length); }
     }
-    if (!(watch.clients > 0) || watch.visible === false) return;
+    return `${info.lamports}|${body}`;
+  }
+
+  function slotOf(context) {
+    const slot = context && context.slot;
+    const n = Number(slot);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  function noteAccount(sub, info, context, via) {
+    const slot = slotOf(context);
+    if (slot != null) sub.lastSlot = slot;
+    sub.lastFingerprint = accountFingerprint(info);
+    sub.lastNoteAt = now();
+    sub.lastVia = via;
+  }
+
+  function shouldDropSocket(sub, context) {
+    const slot = slotOf(context);
+    if (slot != null && sub.lastSlot != null && slot < sub.lastSlot) return true;
+    if (slot == null && sub.lastVia === 'poll' && now() - (sub.lastNoteAt || 0) < stallMs) return true;
+    return false;
+  }
+
+  function chartTargets() {
+    const keys = new Set(watch.chartAccounts || []);
     const curve = trackedCurve();
-    const accounts = subscriptions.filter(sub => sub.method === 'onAccountChange' && sub.mode === 'poll' && accountKey(sub.args[0]) === curve);
-    if (!curve || !accounts.length || !pick()) return;
+    if (curve) keys.add(curve);
+    return keys;
+  }
+
+  function chartSubs() {
+    const wanted = chartTargets();
+    if (!wanted.size) return [];
+    return subscriptions.filter(sub => sub.method === 'onAccountChange' && wanted.has(accountKey(sub.args[0])));
+  }
+
+  function dueChartSubs(at) {
+    const socketUp = Boolean(pickWs());
+    return chartSubs().filter(sub => {
+      if (!socketUp || sub.mode === 'poll') return true;
+      const last = Math.max(sub.lastNoteAt || 0, sub.lastProbeAt || 0);
+      return !last || at - last >= stallMs;
+    });
+  }
+
+  function deliverPolled(sub, info, context, started) {
+    const slot = slotOf(context);
+    if (slot != null && sub.lastSlot != null && slot < sub.lastSlot) return false;
+    if (sub.lastNoteAt && sub.lastNoteAt > started) return false;
+    const next = accountFingerprint(info);
+    if (next === sub.lastFingerprint) {
+      sub.lastProbeAt = now();
+      return false;
+    }
+    const hadBaseline = sub.lastFingerprint != null;
+    const gap = started - (sub.lastNoteAt || 0);
+    const slotGap = slot != null && sub.lastSlot != null ? slot - sub.lastSlot : 0;
+    const behind = Boolean(hadBaseline && sub.provider && (gap >= stallMs || slotGap >= 3));
+    noteAccount(sub, info, context, 'poll');
+    sub.lastProbeAt = now();
+    const callback = sub.original || sub.args[1];
+    if (typeof callback === 'function') callback(info, context);
+    return behind;
+  }
+
+  async function readAccounts(keys) {
+    const attempt = async (provider) => {
+      const conn = connectionFor(provider);
+      if (conn && typeof conn.getMultipleAccountsInfoAndContext === 'function') {
+        const result = await invoke(provider, 'getMultipleAccountsInfoAndContext', [keys, 'processed'], true);
+        const slot = slotOf(result && result.context);
+        return { slot, infos: (result && result.value) || [] };
+      }
+      const infos = await invoke(provider, 'getMultipleAccountsInfo', [keys, 'processed'], true);
+      return { slot: null, infos: infos || [] };
+    };
+    const first = pick();
+    if (!first) throw new Error('No RPC provider is configured');
     try {
-      const infos = await call('getMultipleAccountsInfo', [accounts.map(sub => sub.args[0]), 'processed']);
-      accounts.forEach((sub, index) => {
-        const info = infos ? infos[index] : null;
-        const key = accountKey(sub.args[0]);
-        const next = info ? JSON.stringify({ lamports: info.lamports, data: info.data && info.data.length }) : 'null';
-        if (sub.lastPolled === next) return;
-        sub.lastPolled = next;
-        const callback = sub.args[1];
-        if (typeof callback === 'function') callback(info, null);
-      });
-    } catch (err) { /* the next poll tries again */ }
+      return await attempt(first);
+    } catch (err) {
+      const kind = classifyRpcError(err);
+      if (!kind) throw err;
+      const next = providers.find(row => row !== first && healthy(row) && row.name !== 'Public')
+        || providers.find(row => row !== first && healthy(row));
+      if (!next) throw err;
+      if (kind !== 'rate') markUnhealthy(first.name, kind);
+      return attempt(next);
+    }
+  }
+
+  function noteWsStall(name) {
+    const provider = providers.find(row => row.name === name);
+    if (!provider) return;
+    const cooldown = options.wsStallCooldownMs == null ? 60_000 : options.wsStallCooldownMs;
+    if ((provider.wsCooldownUntil || 0) > now()) return;
+    provider.wsCooldownUntil = now() + cooldown;
+    provider.wsFailures = Math.max(provider.wsFailures || 0, WS_FAILS_BEFORE_COOLDOWN);
+    log(`RPC ${name} websocket stalled; chart feed moving to the next socket.`);
+    retargetSubscriptions();
+  }
+
+  async function pollSubscriptions() {
+    if (polling) return;
+    polling = true;
+    try {
+      const preferred = pickWs();
+      if (preferred) {
+        const drifted = subscriptions.some(sub => sub.mode !== 'socket' || sub.provider !== preferred.name || sub.remoteId == null);
+        if (drifted) retargetSubscriptions();
+      }
+      if (!(watch.clients > 0) || watch.visible === false) return;
+      const due = dueChartSubs(now());
+      if (!due.length || !pick()) return;
+      const started = now();
+      let stallProvider = null;
+      try {
+        const { slot, infos } = await readAccounts(due.map(sub => sub.args[0]));
+        due.forEach((sub, index) => {
+          const behind = deliverPolled(sub, infos ? infos[index] : null, { slot }, started);
+          if (behind && sub.provider) stallProvider = sub.provider;
+        });
+      } catch (err) {
+        const kind = classifyRpcError(err);
+        if (kind && kind !== 'rate') {
+          const active = pick();
+          if (active) markUnhealthy(active.name, kind);
+        }
+      }
+      if (stallProvider) noteWsStall(stallProvider);
+    } finally {
+      polling = false;
+    }
   }
 
   function ensurePoll() {
-    if (pollTimer || !subscriptions.some(sub => sub.mode === 'poll')) return;
-    pollTimer = setInterval(() => { pollSubscriptions(); }, options.pollMs == null ? ACCOUNT_POLL_MS : options.pollMs);
+    if (!armTimer || pollTimer || !subscriptions.length) return;
+    pollTimer = setInterval(() => { pollSubscriptions().catch(() => {}); }, pollMs);
     if (typeof pollTimer.unref === 'function') pollTimer.unref();
   }
 
@@ -751,7 +881,6 @@ function createRpcPool(options = {}) {
       ensurePoll();
       return;
     }
-    stopPoll();
     subscriptions.forEach(sub => {
       if (sub.mode === 'socket' && sub.provider === socket.name && sub.remoteId != null) return;
       detachSubscription(sub);
@@ -802,9 +931,34 @@ function createRpcPool(options = {}) {
       return 0;
     }
     const localId = ++subSeq;
-    const sub = { localId, remoteId: null, method, args, provider: null, key, mode: 'socket', lastPolled: null };
+    const sub = {
+      localId,
+      remoteId: null,
+      method,
+      args: args.slice(),
+      provider: null,
+      key,
+      mode: 'socket',
+      lastPolled: null,
+      lastFingerprint: null,
+      lastNoteAt: 0,
+      lastProbeAt: 0,
+      lastSlot: null,
+      lastVia: null,
+      original: null
+    };
+    if (method === 'onAccountChange' && typeof sub.args[1] === 'function') {
+      const original = sub.args[1];
+      sub.original = original;
+      sub.args[1] = (info, context) => {
+        if (shouldDropSocket(sub, context)) return;
+        noteAccount(sub, info, context, 'socket');
+        return original(info, context);
+      };
+    }
     subscriptions.push(sub);
     openSubscription(sub, 0);
+    ensurePoll();
     return localId;
   }
 
@@ -818,6 +972,7 @@ function createRpcPool(options = {}) {
       try { conn[remove](sub.remoteId); } catch (err) { /* already closed */ }
     }
     subscriptions.splice(index, 1);
+    stopPoll();
   }
 
   const connection = new Proxy({}, {
@@ -900,7 +1055,7 @@ function scrub(err) {
   return err;
 }
 
-const rpc = createRpcPool();
+const rpc = createRpcPool({ armTimer: true, pollMs: ACCOUNT_POLL_MS });
 let liveOverride = null;
 let boundPool = null;
 
