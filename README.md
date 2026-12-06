@@ -96,7 +96,27 @@ The launcher always starts in **simulation**, including after a restart. Live mo
 
 Both are off until you opt in. Simulation never posts and never commits a site. It only shows the local preview.
 
-**X.** Create an app at [developer.x.com](https://developer.x.com) on the account that should speak for the coins. In the app's User authentication settings, turn on OAuth 1.0a with **Read and write**. Generate the consumer key and secret, then the access token and secret for your own user. Put them in `.env` as `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, and `X_ACCESS_TOKEN_SECRET`. Set **Default X URL** in the Auto-Launch panel to that account's `https://x.com/...` profile. That URL is attached to each live auto-launch. **Auto-post to X on live launch** stays off until you check it. If the four keys are missing, the panel says `X keys not set` and nothing is posted. A successful post is one tweet per confirmed mint, capped by **Max X posts/day** (it starts equal to the auto-launch daily cap). The history row can **Post now** or **Retry post**. The tweet URL is written to the activity log. A failed post does not undo the launch.
+**X.** Create an app at [developer.x.com](https://developer.x.com) on the account that should speak for the coins. Apps created after 1 Dec 2026 do not get OAuth 1.0a keys. This desk posts with OAuth 2.0 user context (Authorization Code with PKCE). In the app's User authentication settings, turn on **OAuth 2.0**, set the app permissions to **Read and write**, and set the type to a Web App (confidential, with a client secret) or a public client (no secret). Set the callback URL to exactly:
+
+```
+http://127.0.0.1:3939/callback
+```
+
+X also asks for a website URL. `http://127.0.0.1:3000` is enough. Put the client id in `.env`. The client secret is optional: when it is set, token requests use HTTP Basic auth; when it is blank, the client id is sent in the form body.
+
+```
+X_CLIENT_ID=
+X_CLIENT_SECRET=
+X_OAUTH2_ACCESS_TOKEN=
+X_OAUTH2_REFRESH_TOKEN=
+X_REDIRECT_URI=http://127.0.0.1:3939/callback
+```
+
+Leave the two token lines blank and run `npm run x:auth` once, from the repo root, while this machine can open a browser. The command prints the callback URL to register and an authorize link. Approve it. The browser hits the local callback, and the process writes `data/x-oauth2-tokens.json` with mode 0600. It never prints the tokens. User access tokens last about two hours. The refresh token (scope `offline.access`) rotates on every use. The poster refreshes before expiry, and once after a 401. The new access token, refresh token, and expiry are saved in that file. Once the file exists it overrides the token lines in `.env`, because those go stale after the first rotation. A failed post does not undo the launch.
+
+The Auto-Launch panel shows **Connected as @username**, **X not configured**, or **X refresh failed / needs re-auth**. If a refresh fails, the auto-post toggle shows that error. Run `npm run x:auth` again to replace the tokens. Set **Default X URL** to that account's `https://x.com/...` profile. **Auto-post to X on live launch** stays off until you check it. A successful post is one tweet per confirmed mint, capped by **Max X posts/day** (it starts equal to the auto-launch daily cap). The history row can **Post now** or **Retry post**. The tweet URL is written to the activity log.
+
+Older apps that still have OAuth 1.0a keys can leave OAuth 2.0 unset and fill `X_API_KEY`, `X_API_SECRET`, `X_ACCESS_TOKEN`, and `X_ACCESS_TOKEN_SECRET`. Those four are the fallback only when OAuth 2.0 is not configured. The panel then says **Connected (OAuth 1.0a)**.
 
 **GitHub Pages.** The site repo is already [rayledrum/coins](https://github.com/rayledrum/coins), public, on `main`, with Pages deploying that branch's root to https://rayledrum.github.io/coins/. Those are the defaults (`COIN_SITE_REPO` and `COIN_SITE_BASE_URL`). Create a fine-grained personal access token whose only repository is that one, with **Contents: Read and write**, and put it in `.env` as `COIN_SITE_GITHUB_TOKEN`. Check **Auto-create coin website** on the Auto-Launch panel. The setup line should read repo found, Pages enabled, and token ok. The page is committed before metadata is uploaded, and that URL is the coin's website field. A Pages deploy takes about 30–60 seconds after the commit; the launch does not wait for the page to become reachable. If the commit fails, the launch still goes out without a website unless **Require website** is on. Simulation serves the same HTML at `/coin-site/<mint>` and does not call GitHub.
 

@@ -38,7 +38,7 @@ const {
 } = require('./autoLauncher');
 const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socialsPreview');
 const { createCoinSite, redact, DEFAULT_REPO, DEFAULT_BASE_URL } = require('./coinSite');
-const { createXPoster, readXKeys } = require('./xPost');
+const { createXPoster, readXKeys, publicXStatus } = require('./xPost');
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
 const { createMutationLock } = require('./mutationLock');
@@ -179,8 +179,10 @@ function autoLaunchExitStatus() {
 
 let liveExit = null;
 
+const xTokenFile = path.join(__dirname, '..', 'data', 'x-oauth2-tokens.json');
+
 function launchSecrets() {
-  const keys = readXKeys();
+  const keys = readXKeys(process.env, { tokenFile: xTokenFile });
   const token = String(process.env.COIN_SITE_GITHUB_TOKEN || '').trim();
   return [...keys.secrets, token].filter(value => value.length >= 4);
 }
@@ -189,7 +191,11 @@ function quiet(line) {
   console.log(`[AutoLaunch] ${redact(line, launchSecrets())}`);
 }
 
-const xPoster = createXPoster({ log: quiet });
+const xPoster = createXPoster({
+  log: quiet,
+  fetch: (...args) => fetch(...args),
+  tokenFile: xTokenFile
+});
 const coinSite = createCoinSite({
   token: process.env.COIN_SITE_GITHUB_TOKEN,
   repo: process.env.COIN_SITE_REPO || DEFAULT_REPO,
@@ -243,6 +249,7 @@ const autoLauncher = createAutoLauncher({
   mutateVamp: (token) => vampScanner.generateVampMutation(token, 'spin'),
   subWalletLimit: () => walletManager.subWallets.length,
   xKeysSet: () => xPoster.keysSet(),
+  xStatus: () => xPoster.status(),
   rememberSimPage: (slug, html) => coinSite.rememberSim(slug, html),
   exitLadderStatus: autoLaunchExitStatus,
   ownLaunchRecords: () => safetyChecks.listOwnLaunchRecords(),
@@ -1500,9 +1507,11 @@ app.get('/coin-site/:slug', (req, res) => {
 });
 
 app.get('/api/auto-launch/setup', async (req, res) => {
+  let x = xPoster.status();
+  try { x = await xPoster.describe(); } catch (err) { x = xPoster.status(); }
   try {
     const site = await coinSite.status();
-    res.json({ success: true, xKeysSet: xPoster.keysSet(), coinSite: site });
+    res.json({ success: true, xKeysSet: xPoster.keysSet(), x: publicXStatus(x), coinSite: site });
   } catch (err) {
     sendError(res, err);
   }

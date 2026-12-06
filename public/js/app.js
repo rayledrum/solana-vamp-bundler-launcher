@@ -3025,12 +3025,7 @@ function paintAutoLaunch(data) {
   setAutoLaunchField('autoLaunchMaxXPosts', cfg.maxXPostsPerDay);
   setAutoLaunchCheck('autoLaunchAutoSite', cfg.autoCreateWebsite === true);
   setAutoLaunchCheck('autoLaunchRequireSite', cfg.requireWebsite === true);
-  const xKeys = document.getElementById('autoLaunchXKeys');
-  if (xKeys) {
-    const set = data.xKeysSet === true;
-    xKeys.textContent = set ? 'X keys set' : 'X keys not set';
-    xKeys.style.color = set ? '#00c48c' : '#fbbf24';
-  }
+  paintXConnection(data);
   loadAutoLaunchSetup();
   const toggle = document.getElementById('autoLaunchToggle');
   if (toggle) {
@@ -3246,6 +3241,55 @@ function livePostLabel(xPost) {
 }
 
 let autoLaunchSetupAt = 0;
+let lastAutoLaunchX = null;
+
+function paintXConnection(data) {
+  const el = document.getElementById('autoLaunchXKeys');
+  const err = document.getElementById('autoLaunchXError');
+  const box = document.getElementById('autoLaunchAutoPostX');
+  if (!el) return;
+  const x = data && data.x && typeof data.x === 'object' ? data.x : null;
+  if (x) lastAutoLaunchX = x;
+  const username = x && typeof x.username === 'string' ? x.username.replace(/[^A-Za-z0-9_]/g, '').slice(0, 15) : '';
+  let label = 'X not configured';
+  let color = '#fbbf24';
+  let error = '';
+  if (x && x.state === 'connected') {
+    label = username ? `Connected as @${username}` : (x.mode === 'oauth1' ? 'Connected (OAuth 1.0a)' : 'Connected');
+    color = '#00c48c';
+  } else if (x && x.state === 'refresh_failed') {
+    label = 'X refresh failed / needs re-auth';
+    color = '#f87171';
+    error = x.error || 'X refresh failed. Run npm run x:auth to connect again.';
+  } else if (x && x.state === 'needs_reauth') {
+    label = 'X needs re-auth';
+    color = '#f87171';
+    error = x.error || 'X needs re-auth. Run npm run x:auth to connect again.';
+  } else if (!x && data && data.xKeysSet === true) {
+    label = 'X keys set';
+    color = '#00c48c';
+  } else if (box && box.checked) {
+    error = 'Auto-post is on, but X is not configured. Run npm run x:auth.';
+  }
+  el.textContent = label;
+  el.style.color = color;
+  if (err) {
+    err.style.display = error ? 'block' : 'none';
+    err.textContent = error;
+  }
+}
+
+async function saveAutoLaunchXToggle() {
+  const box = document.getElementById('autoLaunchAutoPostX');
+  const x = lastAutoLaunchX;
+  if (box && box.checked && x && (x.state === 'refresh_failed' || x.state === 'needs_reauth')) {
+    const message = x.error || 'X refresh failed / needs re-auth. Run npm run x:auth to connect again.';
+    logTerminal(`[Auto-Launch] ${message}`);
+    showToast(message, 'error');
+  }
+  return saveAutoLaunchConfig();
+}
+
 async function loadAutoLaunchSetup() {
   const el = document.getElementById('autoLaunchSiteSetup');
   if (!el) return;
@@ -3255,6 +3299,7 @@ async function loadAutoLaunchSetup() {
     const res = await apiFetch('/api/auto-launch/setup');
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Setup check failed');
+    paintXConnection(data);
     const site = data.coinSite || {};
     const token = site.tokenSet ? (site.tokenOk ? 'token ok' : 'token rejected') : 'token missing';
     const repo = site.repoFound ? 'repo found' : 'repo missing';

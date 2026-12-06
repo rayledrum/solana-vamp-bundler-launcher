@@ -8,6 +8,7 @@ const { freshState } = require('./research/exitLadder');
 const { buildSocialsPreview, storablePreview, presentSocials, publicLaunchRow, publicAttached, buildLiveXPost } = require('./socialsPreview');
 const { socialSetting, prepareLiveMetadata, resolveLaunchImage, isHttpsUri } = require('./launchMetadata');
 const { renderCoinPage } = require('./coinSite');
+const { publicXStatus } = require('./xPost');
 const { topRisingCluster } = require('./research/metaSummary');
 const { readConceptImage } = require('./safeImage');
 const {
@@ -1040,6 +1041,15 @@ function createAutoLauncher(deps = {}) {
     return Math.max(0, last + state.config.cooldownMinutes * 60 * 1000 - at);
   }
 
+  function postedXStatus(deps) {
+    if (!deps || typeof deps.xStatus !== 'function') return null;
+    try {
+      return publicXStatus(deps.xStatus());
+    } catch (err) {
+      return publicXStatus({ state: 'not_configured' });
+    }
+  }
+
   function snapshot() {
     const at = now();
     const sim = isSimulation();
@@ -1090,7 +1100,8 @@ function createAutoLauncher(deps = {}) {
       alerts: state.alerts.slice(-8).reverse(),
       exitLadder: typeof deps.exitLadderStatus === 'function' ? deps.exitLadderStatus() : null,
       metaBrief: metaBriefSummary(),
-      xKeysSet: typeof deps.xKeysSet === 'function' ? deps.xKeysSet() === true : false
+      xKeysSet: typeof deps.xKeysSet === 'function' ? deps.xKeysSet() === true : false,
+      x: postedXStatus(deps)
     };
   }
 
