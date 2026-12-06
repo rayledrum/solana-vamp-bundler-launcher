@@ -352,6 +352,9 @@ function renderLiveSocialsPage(detail) {
   const mint = plain(detail && detail.mint).replace(/\s+/g, '').slice(0, 64);
   const description = clip(detail && detail.description, 500);
   const metadata = isHttpsUri(detail && detail.metadataUri) ? String(detail.metadataUri).trim() : '';
+  const host = detail && (detail.metadataProvider === 'pinata' || detail.metadataProvider === 'github')
+    ? detail.metadataProvider
+    : '';
   const link = (label, url) => {
     if (!url) return `<p><strong>${label}:</strong> not attached</p>`;
     const safe = escapeHtml(url);
@@ -390,6 +393,7 @@ function renderLiveSocialsPage(detail) {
   ${link('X', attached.twitter)}
   ${link('Telegram', attached.telegram)}
   ${link('Website', attached.website)}
+  <p><strong>Metadata host:</strong> ${escapeHtml(host || 'not recorded')}</p>
   <p><strong>Metadata:</strong> ${metadata ? `<code>${escapeHtml(metadata)}</code>` : 'not recorded'}</p>
   <p class="note">These are the links uploaded with the coin. This is not a SIM preview, and no draft handle was invented.</p>
   <p class="note">CA: ${escapeHtml(mint)}</p>
@@ -430,6 +434,10 @@ function publicLaunchRow(row) {
     socialsPreview: summarizeSocials(preview),
     attachedSocials: live ? publicAttached(sourceRow.attachedSocials) : null,
     socialsKind: live ? 'live' : 'sim',
+    metadataProvider: live && (sourceRow.metadataProvider === 'pinata' || sourceRow.metadataProvider === 'github')
+      ? sourceRow.metadataProvider
+      : null,
+    metadataUri: live && isHttpsUri(sourceRow.metadataUri) ? String(sourceRow.metadataUri).trim() : null,
     xPost: live ? publicXPost(sourceRow.xPost) : null,
     simSiteUrl: !live && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(sourceRow.simSiteSlug || ''))
       ? `/coin-site/${sourceRow.simSiteSlug}`
@@ -469,6 +477,7 @@ function sendSocialsJson(res, launcher, mint) {
       symbol: detail.symbol,
       description: detail.description,
       metadataUri: isHttpsUri(detail.metadataUri) ? detail.metadataUri : null,
+      metadataProvider: detail.metadataProvider === 'pinata' || detail.metadataProvider === 'github' ? detail.metadataProvider : null,
       attachedSocials: detail.attachedSocials,
       note: 'These links were uploaded with the coin. This is not a SIM preview.'
     });

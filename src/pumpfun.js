@@ -57,44 +57,14 @@ class PumpFunService {
     return curveState(solInCurve).progressPct;
   }
 
-  // Upload metadata to Pump.fun IPFS (free public endpoint)
-  async uploadMetadata({ name, symbol, description, twitter, telegram, website, fileBuffer, fileName }) {
-    try {
-      const FormData = require('form-data');
-      const formData = new FormData();
-      formData.append('name', name);
-      formData.append('symbol', symbol);
-      formData.append('description', description || '');
-      if (twitter) formData.append('twitter', twitter);
-      if (telegram) formData.append('telegram', telegram);
-      if (website) formData.append('website', website);
-      formData.append('showName', 'true');
-
-      if (fileBuffer) {
-        formData.append('file', fileBuffer, { filename: fileName || 'logo.png' });
-      }
-
-      const response = await axios.post('https://pump.fun/api/ipfs', formData, {
-        headers: formData.getHeaders(),
-        timeout: 25000
-      });
-
-      return {
-        metadataUri: response.data.metadataUri || response.data.uri,
-        metadata: response.data.metadata
-      };
-    } catch (err) {
-      const walletManager = require('./walletManager');
-      if (!walletManager.simulationMode) {
-        throw new Error(`IPFS metadata upload failed in live mode: ${err.message}`);
-      }
-      console.warn('Simulation IPFS fallback triggered:', err.message);
-      return {
-        metadataUri: `https://ipfs.io/ipfs/sim-${Date.now()}`,
-        metadata: { name, symbol, description },
-        simulated: true
-      };
-    }
+  // Live metadata goes through the Pinata then GitHub provider chain.
+  // Simulation keeps the local placeholder and does not call those providers.
+  async uploadMetadata(fields) {
+    const { uploadLiveMetadata } = require('./metadataUpload');
+    const walletManager = require('./walletManager');
+    return uploadLiveMetadata(fields, {
+      simulation: walletManager.simulationMode === true
+    });
   }
 
   // Fetch live token curve info from DexScreener (Free)

@@ -3176,6 +3176,12 @@ function autoLaunchCard(row, ladderOn) {
     postLine.className = 'auto-launch-attached';
     postLine.textContent = livePostLabel(row.xPost);
     body.appendChild(postLine);
+    if (row.metadataProvider === 'pinata' || row.metadataProvider === 'github') {
+      const metaLine = document.createElement('div');
+      metaLine.className = 'auto-launch-attached';
+      metaLine.textContent = `Metadata: ${row.metadataProvider}`;
+      body.appendChild(metaLine);
+    }
   } else {
     const simLine = document.createElement('div');
     simLine.className = 'auto-launch-lore';
@@ -3669,6 +3675,27 @@ function paintLiveSocials(data) {
     }
     box.appendChild(line);
   });
+  if (data.metadataProvider === 'pinata' || data.metadataProvider === 'github') {
+    const host = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = 'Metadata: ';
+    host.appendChild(name);
+    host.appendChild(document.createTextNode(data.metadataProvider));
+    box.appendChild(host);
+  }
+  if (data.metadataUri && /^https:\/\//i.test(data.metadataUri)) {
+    const uri = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = 'Metadata URI: ';
+    uri.appendChild(name);
+    const link = document.createElement('a');
+    link.href = data.metadataUri;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = data.metadataUri;
+    uri.appendChild(link);
+    box.appendChild(uri);
+  }
 }
 
 async function openAutoLaunchSocials(mint) {
@@ -4292,8 +4319,14 @@ async function executeLaunchBundle() {
     }
 
     const metaRes = await apiFetch('/api/launch/upload-meta', { method: 'POST', body: formData });
-    const metaData = await metaRes.json();
+    const metaData = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaData.metadataUri) {
+      throw new Error(metaData.error || 'Metadata upload failed');
+    }
     const metadataUri = metaData.metadataUri;
+    if (metaData.provider === 'pinata' || metaData.provider === 'github') {
+      logTerminal(`[Metadata] Uploaded ${tokenSymbol} via ${metaData.provider}: ${metadataUri}`);
+    }
 
     const amounts = currentLaunchAmounts();
     const devSolBuy = amounts.devSolBuy;
