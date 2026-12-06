@@ -187,7 +187,7 @@ function floorReason(token, cfg) {
   return null;
 }
 
-function safetyBlockReason(report) {
+function safetyBlockReason(report, options = {}) {
   if (!report || typeof report !== 'object') return 'safety report missing';
   if (report.blacklisted) return report.blacklistReason || 'dev blacklisted';
   const checks = Array.isArray(report.checks) ? report.checks : [];
@@ -197,10 +197,17 @@ function safetyBlockReason(report) {
     }
   }
   if (report.overall === 'red') return 'safety overall red';
+  if (options && options.live === true) {
+    const coinMissing = report.coinDataAvailable === false;
+    const devMissing = report.devHistoryAvailable === false;
+    if (coinMissing && devMissing) return 'coin data and dev history unavailable; live auto-launch refused';
+    if (coinMissing) return 'coin data unavailable; live auto-launch refused';
+    if (devMissing) return 'dev history unavailable; live auto-launch refused';
+  }
   return null;
 }
 
-async function assessTrackedMint(safety, mint) {
+async function assessTrackedMint(safety, mint, options = {}) {
   const key = String(mint || '').trim();
   if (!key) return { ok: false, reason: 'missing mint' };
   if (safety && typeof safety.isOwnLaunch === 'function' && safety.isOwnLaunch(key)) {
@@ -220,7 +227,7 @@ async function assessTrackedMint(safety, mint) {
   } catch (err) {
     return { ok: false, reason: `safety check failed: ${err.message}` };
   }
-  const reason = safetyBlockReason(report);
+  const reason = safetyBlockReason(report, { live: options.live === true });
   if (reason) return { ok: false, reason };
   return { ok: true, report };
 }

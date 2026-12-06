@@ -1,7 +1,10 @@
-const { pumpUrl } = require('../pumpApi');
+const { pumpUrl, NEWEST_COINS_PATH, fetchNewestCoins } = require('../pumpApi');
 
 const SNAPSHOT_MINUTES = [1, 5, 15, 30, 60, 240];
-const COINS_PATH = '/coins?offset=0&limit=40&sort=created_timestamp&order=DESC&includeNsfw=false';
+const COINS_PATH = NEWEST_COINS_PATH;
+const GECKO_NEW_POOLS = 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1&include=base_token,quote_token';
+const DEX_LATEST_PROFILES = 'https://api.dexscreener.com/token-profiles/latest/v1';
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
 
 function coinsPollUrl() {
   return pumpUrl(COINS_PATH);
@@ -207,9 +210,96 @@ function createPacer(minIntervalMs) {
   };
 }
 
+function finiteNumber(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function solanaCoin(coin) {
+  if (!coin || !coin.mint) return false;
+  if (coin.chain_id && !String(coin.chain_id).startsWith('solana')) return false;
+  return true;
+}
+
+function coinsFromGeckoPools(body) {
+  const included = {};
+  for (const item of (body && body.included) || []) included[item.id] = item.attributes || {};
+  const rows = [];
+  for (const pool of (body && body.data) || []) {
+    const rel = pool.relationships || {};
+    const baseId = rel.base_token && rel.base_token.data && rel.base_token.data.id;
+    const quoteId = rel.quote_token && rel.quote_token.data && rel.quote_token.data.id;
+    const base = included[baseId] || {};
+    const quote = included[quoteId] || {};
+    if (!base.address) continue;
+    if (quote.address && quote.address !== SOL_MINT) continue;
+    const attrs = pool.attributes || {};
+    const created = attrs.pool_created_at ? Date.parse(attrs.pool_created_at) : null;
+    rows.push({
+      mint: base.address,
+      name: base.name || null,
+      symbol: base.symbol || null,
+      image_uri: base.image_url || null,
+      created_timestamp: Number.isFinite(created) ? created : null,
+      usd_market_cap: finiteNumber(attrs.market_cap_usd != null ? attrs.market_cap_usd : attrs.fdv_usd),
+      complete: null
+    });
+  }
+  return rows;
+}
+
+function coinsFromDexProfiles(body) {
+  if (!Array.isArray(body)) return [];
+  return body.filter(item => item && item.chainId === 'solana' && item.tokenAddress).map(item => ({
+    mint: item.tokenAddress,
+    name: item.name || item.tokenAddress.slice(0, 6),
+    symbol: item.symbol || null,
+    description: item.description || null,
+    image_uri: item.icon || null,
+    created_timestamp: null
+  }));
+}
+
+async function fallbackNewCoins(fetchJson) {
+  try {
+    const gecko = await fetchJson(GECKO_NEW_POOLS);
+    const rows = coinsFromGeckoPools(gecko);
+    if (rows.length) return rows;
+  } catch (err) { /* DexScreener is the next public list */ }
+  try {
+    return coinsFromDexProfiles(await fetchJson(DEX_LATEST_PROFILES));
+  } catch (err) {
+    return [];
+  }
+}
+
+function adaptFetch(fetchJson) {
+  return async (url) => {
+    try {
+      const body = await fetchJson(url);
+      return { ok: true, status: 200, json: async () => body };
+    } catch (err) {
+      const matched = /HTTP (\d+)/.exec(err && err.message || '');
+      const status = Number(err && err.status) || (matched ? Number(matched[1]) : 500);
+      return { ok: false, status, json: async () => ({}) };
+    }
+  };
+}
+
 async function pollNewCoins(fetchJson) {
-  const body = await fetchJson(coinsPollUrl());
-  return Array.isArray(body) ? body : [];
+  const reader = fetchJson || (async (url) => {
+    const { fetchPumpJson } = require('../pumpApi');
+    return fetchPumpJson(url);
+  });
+  try {
+    const body = await fetchNewestCoins({ fetch: adaptFetch(reader) });
+    const rows = Array.isArray(body) ? body : (body && Array.isArray(body.coins) ? body.coins : []);
+    return rows.filter(solanaCoin);
+  } catch (err) {
+    const fallback = await fallbackNewCoins(reader);
+    if (fallback.length) return fallback;
+    throw err;
+  }
 }
 
 module.exports = {
@@ -227,5 +317,7 @@ module.exports = {
   backfill,
   createPacer,
   pollNewCoins,
+  coinsFromGeckoPools,
+  coinsFromDexProfiles,
   launchedMs
 };

@@ -15,7 +15,7 @@ const { analyzeLadderDump } = require('./ladderDump');
 const { analyzeMigrationDump } = require('./migrationDump');
 const fs = require('fs');
 const { safetyChecks } = require('../safetyChecks');
-const { fetchPumpJson, pumpUrl } = require('../pumpApi');
+const { fetchPumpJson, fetchPumpCoin } = require('../pumpApi');
 
 async function enrichCoin(coin) {
   if (!coin || !coin.mint) return { devHistory: null, safetyScore: null };
@@ -43,7 +43,7 @@ async function runCollect(options = {}) {
     await pace();
     let coin = null;
     try {
-      coin = await fetchJson(pumpUrl(`/coins/${encodeURIComponent(mint)}`));
+      coin = await fetchPumpCoin(mint);
     } catch (err) {
       coin = null;
     }
@@ -482,21 +482,29 @@ const WATCH_BACKOFF_CAP_MS = 5 * 60 * 1000;
 async function runCollectLoop({ once = true, interval = 45000, collect, sleep, log = console, backoffStart = 15000, backoffCap = WATCH_BACKOFF_CAP_MS, stop } = {}) {
   const wait = sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   let delay = backoffStart;
+  let lastFailure = null;
   for (;;) {
     if (stop && stop()) return null;
     try {
       const result = await collect();
       delay = backoffStart;
+      lastFailure = null;
       if (once || (stop && stop())) return result;
       await wait(interval);
     } catch (err) {
       const host = err && err.host ? ` ${err.host}` : '';
       const message = err && err.message ? err.message : String(err);
-      log.error(`[collect] poll failed${host}: ${message}`);
+      const line = `[collect] poll failed${host}: ${message}`;
+      const gone = Number(err && err.status) === 404 || /HTTP 404/.test(message);
+      const waitMs = gone ? interval : delay;
+      if (line !== lastFailure) {
+        log.error(gone ? `[collect] pump coin list is gone and no fallback returned coins. ${message}` : line);
+        if (!once) log.error(`[collect] retrying in ${waitMs}ms`);
+        lastFailure = line;
+      }
       if (once) throw err;
-      log.error(`[collect] retrying in ${delay}ms`);
-      await wait(delay);
-      delay = Math.min(delay * 2, backoffCap);
+      await wait(waitMs);
+      if (!gone) delay = Math.min(delay * 2, backoffCap);
     }
   }
 }

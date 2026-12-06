@@ -205,7 +205,7 @@ const autoLauncher = createAutoLauncher({
     minLiquidity: cfg.minLiquidity,
     minVolume: cfg.minVolume
   }),
-  assessMint: (mint) => assessTrackedMint(safetyChecks, mint),
+  assessMint: (mint) => assessTrackedMint(safetyChecks, mint, { live: walletManager.simulationMode !== true }),
   loadMeta: () => loadMeta({ store: createStore() }),
   loadClusterSummary: () => {
     const store = createStore();

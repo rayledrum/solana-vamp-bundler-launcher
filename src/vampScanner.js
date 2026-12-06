@@ -50,9 +50,28 @@ function timeMs(value) {
   return amount < 1e12 ? amount * 1000 : amount;
 }
 
-function pumpCoinsUrl({ offset = 0, sort = 'market_cap', order = 'DESC', complete = null } = {}) {
-  let url = `https://frontend-api-v3.pump.fun/coins?offset=${offset}&limit=50&sort=${sort}&order=${order}&includeNsfw=false`;
-  if (complete === false) url += '&complete=false';
+function pumpCoinsQuery({ offset = 0, sort = 'market_cap', order = 'DESC', complete = null } = {}) {
+  return { offset, sort, order, complete };
+}
+
+function pumpCoinsUrl(options = {}) {
+  const query = pumpCoinsQuery(options);
+  const params = new URLSearchParams({
+    offset: String(query.offset),
+    limit: '50',
+    sort: query.sort,
+    order: query.order,
+    includeNsfw: 'false',
+    program: 'pump'
+  });
+  if (query.complete === false) params.set('complete', 'false');
+  return `https://frontend-api-v3.pump.fun/coins/search-unrestricted?${params.toString()}`;
+}
+
+function legacyPumpCoinsUrl(options = {}) {
+  const query = pumpCoinsQuery(options);
+  let url = `https://frontend-api-v3.pump.fun/coins?offset=${query.offset}&limit=50&sort=${query.sort}&order=${query.order}&includeNsfw=false`;
+  if (query.complete === false) url += '&complete=false';
   return url;
 }
 
@@ -126,7 +145,7 @@ class VampScanner {
   }
 
   tokenFromPumpCoin(coin) {
-    const mcap = finiteOrNull(coin.usd_market_cap != null ? coin.usd_market_cap : coin.market_cap);
+    const mcap = finiteOrNull(coin.usd_market_cap != null ? coin.usd_market_cap : (coin.market_cap_usd != null ? coin.market_cap_usd : coin.market_cap));
     return {
       tokenAddress: coin.mint,
       name: coin.name || coin.symbol || coin.mint.slice(0, 6),
@@ -141,7 +160,7 @@ class VampScanner {
       metrics: {
         priceUsd: null,
         mcap,
-        volume24h: finiteOrNull(coin.volume_24h != null ? coin.volume_24h : coin.volume),
+        volume24h: finiteOrNull(coin.volume_24h != null ? coin.volume_24h : (coin.volume_24h_usd != null ? coin.volume_24h_usd : coin.volume)),
         liquidityUsd: finiteOrNull(coin.canonical_pool_liquidity_usd != null ? coin.canonical_pool_liquidity_usd : coin.liquidity),
         createdAt: timeMs(coin.created_timestamp),
         priceChange24h: null,
@@ -159,34 +178,60 @@ class VampScanner {
   }
 
   async fetchPumpCoins(url) {
+    const urls = [url];
     try {
-      const data = await this.cachedGet(url);
-      const tokens = [];
-      for (const coin of Array.isArray(data) ? data : []) {
-        if (coin && coin.mint) tokens.push(this.tokenFromPumpCoin(coin));
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/coins/search-unrestricted')) {
+        urls.push(legacyPumpCoinsUrl({
+          offset: Number(parsed.searchParams.get('offset') || 0),
+          sort: parsed.searchParams.get('sort') || 'market_cap',
+          order: parsed.searchParams.get('order') || 'DESC',
+          complete: parsed.searchParams.get('complete') === 'false' ? false : null
+        }));
       }
+    } catch (err) { /* a relative url still has the first candidate */ }
+    let warned = false;
+    for (const candidate of urls) {
+      try {
+        const data = await this.cachedGet(candidate);
+        const rows = Array.isArray(data) ? data : (data && Array.isArray(data.coins) ? data.coins : []);
+        const tokens = [];
+        for (const coin of rows) {
+          if (!coin || !coin.mint) continue;
+          if (coin.chain_id && !String(coin.chain_id).startsWith('solana')) continue;
+          tokens.push(this.tokenFromPumpCoin(coin));
+        }
+        return tokens;
+      } catch (err) {
+        if (!warned) {
+          console.warn('[VampScanner] Pump feed failed:', err.message);
+          warned = true;
+        }
+      }
+    }
+    return [];
+  }
+
+  // Newest coins and the bonding-curve list, plus descending pages that overlap the range.
+  async getPumpMarketCapCoins(options = {}) {
+    try {
+      const opts = options === true ? { minMcap: 1 } : (options || {});
+      const urls = [
+        pumpCoinsUrl({ sort: 'created_timestamp', order: 'DESC' }),
+        pumpCoinsUrl({ sort: 'market_cap', order: 'ASC', complete: false })
+      ];
+      if (positiveOrNull(opts.minMcap) || positiveOrNull(opts.maxMcap)) {
+        for (const offset of this.pumpDescOffsets(opts)) {
+          urls.push(pumpCoinsUrl({ offset, sort: 'market_cap', order: 'DESC' }));
+        }
+      }
+      const tokens = [];
+      for (const url of urls) tokens.push(...await this.fetchPumpCoins(url));
       return tokens;
     } catch (err) {
       console.warn('[VampScanner] Pump feed failed:', err.message);
       return [];
     }
-  }
-
-  // Newest coins and the bonding-curve list, plus descending pages that overlap the range.
-  async getPumpMarketCapCoins(options = {}) {
-    const opts = options === true ? { minMcap: 1 } : (options || {});
-    const urls = [
-      pumpCoinsUrl({ sort: 'created_timestamp', order: 'DESC' }),
-      pumpCoinsUrl({ sort: 'market_cap', order: 'ASC', complete: false })
-    ];
-    if (positiveOrNull(opts.minMcap) || positiveOrNull(opts.maxMcap)) {
-      for (const offset of this.pumpDescOffsets(opts)) {
-        urls.push(pumpCoinsUrl({ offset, sort: 'market_cap', order: 'DESC' }));
-      }
-    }
-    const tokens = [];
-    for (const url of urls) tokens.push(...await this.fetchPumpCoins(url));
-    return tokens;
   }
 
   async getGeckoPools(slug, pages, dexId) {
