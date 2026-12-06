@@ -663,6 +663,28 @@ function isLocalSimLaunch(mint) {
   return Boolean(mint && state.simLaunchMints && state.simLaunchMints[mint]);
 }
 
+function paintChartAge(status) {
+  const ageEl = document.getElementById('chartTickAge');
+  if (!ageEl || typeof ChartFeed === 'undefined') return;
+  const hide = !state.chartToken || (status && status.text === 'SIM launch');
+  if (hide) {
+    ageEl.style.display = 'none';
+    return;
+  }
+  const age = ChartFeed.tickAge(state.chartFeed, Date.now());
+  const text = ChartFeed.formatTickAge(age);
+  if (!text) {
+    ageEl.style.display = 'none';
+    return;
+  }
+  ageEl.textContent = text;
+  ageEl.style.display = 'inline-block';
+  ageEl.title = `Last chart tick ${text} ago`;
+  const lagging = age >= 1500;
+  ageEl.style.color = age >= 5000 ? '#f04c5e' : (lagging ? '#fbbf24' : '#00c48c');
+  ageEl.style.borderColor = age >= 5000 ? 'rgba(240,76,94,0.45)' : (lagging ? 'rgba(251,191,36,0.45)' : 'rgba(0,196,140,0.35)');
+}
+
 function paintChartFeed() {
   const chip = document.getElementById('chartFeedStatus');
   const status = typeof ChartFeed !== 'undefined'
@@ -680,6 +702,7 @@ function paintChartFeed() {
       chip.style.borderColor = 'rgba(251,191,36,0.45)';
     }
   }
+  paintChartAge(status);
   if (state.chartToken && status.text === 'SIM launch') {
     setChartSource(status.source);
     return;

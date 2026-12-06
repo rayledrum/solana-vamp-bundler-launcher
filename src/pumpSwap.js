@@ -119,6 +119,8 @@ class PumpSwapFeed {
     this.onStatus = options.onStatus || (() => {});
     this.onFallback = options.onFallback || (() => {});
     this.onRecover = options.onRecover || (() => {});
+    this.onAccounts = options.onAccounts || (() => {});
+    this.priceGeneration = 0;
     this.supplyUi = options.supplyUi || (async () => 1_000_000_000);
     this.schedule = options.schedule || ((fn, ms) => setTimeout(fn, ms));
     this.stallMs = options.stallMs || 20000;
@@ -182,7 +184,7 @@ class PumpSwapFeed {
   async readPrice(mint) {
     if (!this.connection || !mint || typeof this.connection.getAccountInfo !== 'function') return null;
     const poolKey = canonicalPoolPda(mint);
-    const poolInfo = await this.connection.getAccountInfo(poolKey, 'confirmed');
+    const poolInfo = await this.connection.getAccountInfo(poolKey, 'processed');
     const decoded = decodePool(poolInfo && poolInfo.data);
     if (!decoded || decoded.baseMint !== String(mint) || decoded.quoteMint !== WSOL_MINT.toBase58()) return null;
     let supply = this.supply || 1_000_000_000;
@@ -194,7 +196,7 @@ class PumpSwapFeed {
     const infos = await this.connection.getMultipleAccountsInfo([
       new PublicKey(decoded.baseVault),
       new PublicKey(decoded.quoteVault)
-    ], 'confirmed');
+    ], 'processed');
     const baseRaw = tokenAmount(infos && infos[0] && infos[0].data);
     const quoteRaw = tokenAmount(infos && infos[1] && infos[1].data);
     const priceSol = priceFromReserves({ baseRaw, quoteRaw, baseDecimals: this.baseDecimals });
@@ -223,7 +225,7 @@ class PumpSwapFeed {
     let poolInfo = null;
     try {
       const poolKey = canonicalPoolPda(mint);
-      poolInfo = await this.connection.getAccountInfo(poolKey, 'confirmed');
+      poolInfo = await this.connection.getAccountInfo(poolKey, 'processed');
       this.poolAddress = poolKey;
     } catch (err) {
       this.fail('PumpSwap pool lookup failed');
@@ -259,6 +261,7 @@ class PumpSwapFeed {
     this.baseRaw = null;
     this.quoteRaw = null;
     this.seen.clear();
+    this.publishAccounts();
   }
 
   unsubscribe() {
@@ -279,6 +282,7 @@ class PumpSwapFeed {
         if (raw == null) return;
         if (side === 'base') this.baseRaw = raw;
         else this.quoteRaw = raw;
+        if (this.baseRaw != null && this.quoteRaw != null) this.priceGeneration += 1;
         this.touch();
         this.publishPrice();
       }, 'processed');
@@ -287,17 +291,31 @@ class PumpSwapFeed {
     watch(this.pool.baseVault, 'base');
     watch(this.pool.quoteVault, 'quote');
     if (typeof this.connection.onLogs === 'function' && this.poolAddress) {
-      const id = this.connection.onLogs(this.poolAddress, (logs) => this.onLogs(logs), 'processed');
-      this.subs.push({ kind: 'logs', id });
+      try {
+        const id = this.connection.onLogs(this.poolAddress, (logs) => this.onLogs(logs), 'processed');
+        if (id) this.subs.push({ kind: 'logs', id });
+      } catch (err) { /* vault account sockets still carry the price */ }
     }
+    this.publishAccounts();
+  }
+
+  publishAccounts() {
+    const addresses = [];
+    if (this.running && this.pool) {
+      if (this.pool.baseVault) addresses.push(this.pool.baseVault);
+      if (this.pool.quoteVault) addresses.push(this.pool.quoteVault);
+    }
+    try { this.onAccounts(addresses); } catch (err) { /* chart poll still has the bonding curve */ }
   }
 
   async snapshot() {
     if (!this.connection || typeof this.connection.getMultipleAccountsInfo !== 'function' || !this.pool) return;
+    const generation = this.priceGeneration || 0;
     const infos = await this.connection.getMultipleAccountsInfo([
       new PublicKey(this.pool.baseVault),
       new PublicKey(this.pool.quoteVault)
-    ], 'confirmed');
+    ], 'processed');
+    if ((this.priceGeneration || 0) !== generation) return;
     this.baseRaw = tokenAmount(infos && infos[0] && infos[0].data);
     this.quoteRaw = tokenAmount(infos && infos[1] && infos[1].data);
     this.touch();
@@ -335,6 +353,7 @@ class PumpSwapFeed {
       const trade = swapToTrade(event, { mint: this.mint, signature, supplyUi: this.supply, baseDecimals: this.baseDecimals });
       this.onTrade(trade);
       if (trade.priceSol > 0) {
+        this.priceGeneration += 1;
         this.onPrice({
           mint: this.mint,
           priceSol: trade.priceSol,

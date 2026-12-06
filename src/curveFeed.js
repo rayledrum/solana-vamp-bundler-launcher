@@ -9,6 +9,8 @@ function anchorDiscriminator(label) {
 
 const BONDING_CURVE_DISCRIMINATOR = anchorDiscriminator('account:BondingCurve');
 const TRADE_EVENT_DISCRIMINATOR = anchorDiscriminator('event:TradeEvent');
+const CHART_COMMITMENT = 'processed';
+const MIGRATED_POLL_MS = 1000;
 
 function bondingCurvePda(mint, programId) {
   const mintKey = mint instanceof PublicKey ? mint : new PublicKey(mint);
@@ -155,10 +157,27 @@ class CurveFeed {
     this.timer = null;
     this.migratedTimer = null;
     this.seen = new Set();
+    this.sourceName = options.sourceName || null;
     this.source = 'Helius bonding curve';
+    this.priceGeneration = 0;
     this.epoch = 0;
     this.watchedWs = null;
     this.onSocketClose = null;
+  }
+
+  label() {
+    if (typeof this.sourceName === 'function') {
+      try {
+        const named = this.sourceName();
+        if (named) return String(named);
+      } catch (err) { /* keep the default label */ }
+    }
+    return 'Helius bonding curve';
+  }
+
+  pushPrice(tick) {
+    this.priceGeneration += 1;
+    this.onPrice(tick);
   }
 
   socketOf() {
@@ -241,28 +260,44 @@ class CurveFeed {
     }
     this.pda = pda;
     this.ensureGlobal();
-    this.accountSub = this.connection.onAccountChange(
+    const listen = (opener) => {
+      try {
+        const id = opener();
+        // Subscription ids from web3.js start at 0, so only a missing id is a failure.
+        return id == null ? null : id;
+      } catch (err) {
+        return null;
+      }
+    };
+    // The bonding-curve PDA is the same for classic SPL and Token-2022 mints.
+    // A mint logsSubscribe that the provider rejects must not drop the account socket.
+    this.accountSub = listen(() => this.connection.onAccountChange(
       pda,
-      (info) => this.onAccount(info),
-      'processed'
-    );
-    this.logsSub = this.connection.onLogs(
+      (info, context) => this.onAccount(info, context),
+      CHART_COMMITMENT
+    ));
+    this.logsSub = listen(() => this.connection.onLogs(
       pda,
       (logs) => this.onLogs(logs),
-      'processed'
-    );
-    this.mintLogsSub = this.connection.onLogs(
+      CHART_COMMITMENT
+    ));
+    this.mintLogsSub = listen(() => this.connection.onLogs(
       new PublicKey(this.mint),
       (logs) => this.onLogs(logs),
-      'processed'
-    );
-    this.source = 'Helius bonding curve';
+      CHART_COMMITMENT
+    ));
+    this.source = this.label();
     this.retry = 0;
     this.bindSocket();
     this.emit(true);
     if (typeof this.connection.getAccountInfo === 'function') {
-      this.connection.getAccountInfo(pda, 'confirmed').then((info) => {
-        if (info && this.mint) this.onAccount(info);
+      const generation = this.priceGeneration;
+      const epoch = this.epoch;
+      const mint = this.mint;
+      this.connection.getAccountInfo(pda, CHART_COMMITMENT).then((info) => {
+        if (!info || this.stopped || this.epoch !== epoch || this.mint !== mint) return;
+        if (this.priceGeneration !== generation) return;
+        this.onAccount(info);
       }).catch(() => {});
     }
   }
@@ -277,9 +312,10 @@ class CurveFeed {
     } catch (err) {
       return null;
     }
+    const generation = this.priceGeneration;
     let info = null;
     try {
-      info = await this.connection.getAccountInfo(pda, 'confirmed');
+      info = await this.connection.getAccountInfo(pda, CHART_COMMITMENT);
     } catch (err) {
       return null;
     }
@@ -301,7 +337,8 @@ class CurveFeed {
         }
       } catch (err) { /* the completed curve tick still tells the desk it graduated */ }
     }
-    this.onPrice(tick);
+    if (this.priceGeneration !== generation) return tick;
+    this.pushPrice(tick);
     return tick;
   }
 
@@ -352,15 +389,15 @@ class CurveFeed {
     this.retry = 0;
     if (decoded.complete) {
       if (this.pumpSwap && this.pumpSwap.running && this.pumpSwap.mint === this.mint) return;
-      this.onPrice(this.curveTick(decoded, 'Helius bonding curve'));
+      this.pushPrice(this.curveTick(decoded, this.label()));
       this.startPumpSwap();
       return;
     }
     this.stopMigratedPoll();
     this.stopPumpSwap();
-    this.source = 'Helius bonding curve';
+    this.source = this.label();
     this.emit(true);
-    this.onPrice(this.curveTick(decoded, this.source));
+    this.pushPrice(this.curveTick(decoded, this.source));
   }
 
   onLogs(logs) {
@@ -375,10 +412,21 @@ class CurveFeed {
     for (const event of events) {
       if (this.mint && event.mint !== this.mint) continue;
       if (signature) this.seen.add(signature);
+      if (event.priceSol > 0 && event.virtualSolReserves > 0 && event.virtualTokenReserves > 0) {
+        this.source = this.label();
+        this.pushPrice({
+          mint: this.mint,
+          priceSol: event.priceSol,
+          virtualSolReserves: event.virtualSolReserves,
+          virtualTokenReserves: event.virtualTokenReserves,
+          source: this.source,
+          simulated: false
+        });
+      }
       this.onTrade({
         ...event,
         signature: signature || '',
-        source: 'Helius bonding curve',
+        source: this.source,
         simulated: false,
         traderPublicKey: event.user,
         timestamp: event.timestamp > 1e12 ? event.timestamp : event.timestamp * 1000
@@ -448,7 +496,7 @@ class CurveFeed {
       } catch (err) { /* next poll retries */ }
     };
     tick();
-    this.migratedTimer = setInterval(tick, 10000);
+    this.migratedTimer = setInterval(tick, MIGRATED_POLL_MS);
   }
 
   stopMigratedPoll() {
@@ -495,6 +543,8 @@ class CurveFeed {
 module.exports = {
   BONDING_CURVE_DISCRIMINATOR,
   TRADE_EVENT_DISCRIMINATOR,
+  CHART_COMMITMENT,
+  MIGRATED_POLL_MS,
   bondingCurvePda,
   decodeBondingCurve,
   decodeTradeEvent,

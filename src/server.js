@@ -359,6 +359,7 @@ const pumpSwap = new PumpSwapFeed({
     tradingEngine.noteChartFeed(status);
     broadcast({ type: 'FEED_STATUS', payload: status });
   },
+  onAccounts: (addresses) => rpc.setWatch({ chartAccounts: addresses }),
   supplyUi: async (mint) => (await readMintSupply(walletManager.connection, mint)).ui
 });
 
@@ -366,6 +367,13 @@ const curveFeed = new CurveFeed({
   connection: walletManager.connection,
   programId: config.PUMP_PROGRAM_ID,
   isLive: () => chartFeedsLive(),
+  sourceName: () => {
+    const current = rpc.status();
+    const ws = current && current.ws;
+    const provider = (ws && ws.provider) || (current && current.active) || 'RPC';
+    const mode = ws && ws.mode === 'socket' ? 'ws' : 'poll';
+    return `${provider} bonding curve (${mode})`;
+  },
   onPrice: (tick) => tradingEngine.ingestCurvePrice(tick),
   onTrade: (trade) => tradingEngine.ingestExternalTrade(trade),
   onStatus: (status) => {
