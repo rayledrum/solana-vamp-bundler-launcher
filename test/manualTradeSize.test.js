@@ -90,6 +90,8 @@ describe('manual trade size', () => {
       seen = body;
       throw new Error('stop-after-validate');
     };
+    const previousMintCheck = tradingEngine.liveMintCheck;
+    tradingEngine.liveMintCheck = async () => null;
     try {
       const live = await tradingEngine.executeBuy({ solAmount: 100, walletAddresses: [address], manual: true });
       assert.equal(seen.amount, 100);
@@ -105,6 +107,7 @@ describe('manual trade size', () => {
       assert.match(poor.error, /Insufficient SOL/);
     } finally {
       tradingEngine.portalFetch = originalFetch;
+      tradingEngine.liveMintCheck = previousMintCheck;
       setLiveTradingOverride(null);
       walletManager.setSimulationMode(true);
     }

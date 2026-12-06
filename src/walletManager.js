@@ -593,36 +593,39 @@ class WalletManager {
       };
     }
 
-    const { createCloseAccountInstruction } = require('@solana/spl-token');
+    const { createCloseAccountInstruction, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } = require('@solana/spl-token');
     let totalRentLamports = 0;
     let closedCount = 0;
     const signatures = [];
     const results = [];
+    const tokenPrograms = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
 
     for (const kp of allWallets) {
       try {
-        const tokenAccounts = await this.connection.getParsedTokenAccountsByOwner(
-          kp.publicKey,
-          { programId: new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') }
-        );
-
-        for (const { pubkey, account } of tokenAccounts.value) {
-          const parsedInfo = account.data.parsed.info;
-          const tokenAmount = parsedInfo.tokenAmount.uiAmount;
-          const accountMint = parsedInfo.mint;
-
-          if (tokenAmount === 0 && (!mintAddress || accountMint === mintAddress)) {
-            const tx = new Transaction().add(
-              createCloseAccountInstruction(
-                pubkey,
-                this.masterWallet.publicKey,
-                kp.publicKey
-              )
-            );
-            const sig = await sendAndConfirmTransaction(this.connection, tx, [kp]);
-            signatures.push(sig);
-            closedCount++;
-            totalRentLamports += 2039280;
+        for (const programId of tokenPrograms) {
+          const tokenAccounts = await this.connection.getParsedTokenAccountsByOwner(
+            kp.publicKey,
+            { programId }
+          );
+          for (const { pubkey, account } of tokenAccounts.value || []) {
+            const parsedInfo = account.data.parsed.info;
+            const tokenAmount = parsedInfo.tokenAmount.uiAmount;
+            const accountMint = parsedInfo.mint;
+            if (tokenAmount === 0 && (!mintAddress || accountMint === mintAddress)) {
+              const tx = new Transaction().add(
+                createCloseAccountInstruction(
+                  pubkey,
+                  this.masterWallet.publicKey,
+                  kp.publicKey,
+                  [],
+                  programId
+                )
+              );
+              const sig = await sendAndConfirmTransaction(this.connection, tx, [kp]);
+              signatures.push(sig);
+              closedCount++;
+              totalRentLamports += account.lamports || 2039280;
+            }
           }
         }
         results.push({ address: kp.publicKey.toBase58(), success: true });

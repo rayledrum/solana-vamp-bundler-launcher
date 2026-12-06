@@ -37,6 +37,7 @@ const {
 const { sendSocialsJson, sendSocialsPage, renderLandingPage } = require('./socialsPreview');
 const { createCollectorManager } = require('./collectorManager');
 const { createFarmRideScanner, defaultReadResearch } = require('./farmRideScanner');
+const { createMutationLock } = require('./mutationLock');
 const {
   parseStrictBoolean,
   requirePositive,
@@ -66,7 +67,8 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
-let mutationActive = false;
+const mutationLock = createMutationLock();
+tradingEngine.walletGate = mutationLock;
 
 app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', [
@@ -342,18 +344,51 @@ function sendError(res, err) {
   if (!res.headersSent) res.status(status).json({ error: err.message });
 }
 
-function withMutationLock(handler) {
+function sendConflict(res, denied) {
+  return res.status(409).json({
+    error: denied.error,
+    conflict: denied.conflict || null
+  });
+}
+
+function tradeWallets(body) {
+  const listed = Array.isArray(body && body.walletAddresses) ? body.walletAddresses : [];
+  if (listed.length) return listed.map(address => requirePublicKey(address, 'Wallet'));
+  return walletManager.walletList().map(wallet => wallet.publicKey.toBase58());
+}
+
+function withWalletTradeLock(action, handler) {
   return async (req, res) => {
-    if (mutationActive) {
-      return res.status(409).json({ error: 'Another trade or launch request is already running' });
+    let acquired = null;
+    try {
+      const wallets = tradeWallets(req.body);
+      if (wallets.length) {
+        const gate = mutationLock.tryWallets(wallets, action);
+        if (!gate.ok) return sendConflict(res, gate);
+        acquired = gate;
+      }
+      await handler(req, res);
+    } catch (err) {
+      sendError(res, err);
+    } finally {
+      if (acquired) acquired.release();
     }
-    mutationActive = true;
+  };
+}
+
+// Launch, disperse, drain, and reclaim touch every wallet. They reject while
+// any per-wallet trade is still in flight, and trades reject while one of
+// these is running. The lock watchdog releases a hold whose handler never returns.
+function withGlobalLock(action, handler) {
+  return async (req, res) => {
+    const acquired = mutationLock.tryGlobal(action);
+    if (!acquired.ok) return sendConflict(res, acquired);
     try {
       await handler(req, res);
     } catch (err) {
       sendError(res, err);
     } finally {
-      mutationActive = false;
+      acquired.release();
     }
   };
 }
@@ -504,7 +539,7 @@ app.get('/api/live/readiness', async (req, res) => {
   }
 });
 
-app.post('/api/settings/simulation', (req, res) => {
+app.post('/api/settings/simulation', async (req, res) => {
   try {
     const enabled = parseStrictBoolean(req.body && req.body.enabled);
     const confirm = parseStrictBoolean(req.body && req.body.confirm);
@@ -520,9 +555,26 @@ app.post('/api/settings/simulation', (req, res) => {
       hasWallets: Boolean(walletManager.masterWallet)
     });
     walletManager.setSimulationMode(next.simulationMode);
+    let clearedSimMint = null;
+    if (next.simulationMode === false) clearedSimMint = await tradingEngine.releaseSimTokenForLive();
+    const clearedMessage = clearedSimMint
+      ? 'This token is a SIM launch — load a real CA to trade live'
+      : '';
     syncLiveFeed();
-    broadcast({ type: 'SIMULATION_TOGGLED', payload: { simulation: walletManager.simulationMode } });
-    res.json({ success: true, simulationMode: walletManager.simulationMode });
+    broadcast({
+      type: 'SIMULATION_TOGGLED',
+      payload: {
+        simulation: walletManager.simulationMode,
+        clearedSimMint,
+        message: clearedMessage
+      }
+    });
+    res.json({
+      success: true,
+      simulationMode: walletManager.simulationMode,
+      clearedSimMint,
+      message: clearedMessage
+    });
   } catch (err) {
     sendError(res, err);
   }
@@ -604,7 +656,7 @@ app.post('/api/wallets/sub/generate', async (req, res) => {
   }
 });
 
-app.post('/api/wallets/disperse', withMutationLock(async (req, res) => {
+app.post('/api/wallets/disperse', withGlobalLock('disperse', async (req, res) => {
   const totalSol = requirePositive(req.body && req.body.totalSol, 'Total SOL');
   const randomize = parseStrictBoolean(req.body && req.body.randomize) === true;
   const deviationPct = req.body && req.body.deviationPct !== undefined ? Number(req.body.deviationPct) : 20;
@@ -616,7 +668,7 @@ app.post('/api/wallets/disperse', withMutationLock(async (req, res) => {
   res.json(result);
 }));
 
-app.post('/api/wallets/drain', withMutationLock(async (req, res) => {
+app.post('/api/wallets/drain', withGlobalLock('drain', async (req, res) => {
   const result = await walletManager.drainSol();
   broadcast({ type: 'SOL_DRAINED', payload: result });
   res.status(result.success ? 200 : 502).json(result);
@@ -633,7 +685,7 @@ app.post('/api/wallets/export', (req, res) => {
   }
 });
 
-app.post('/api/wallets/reclaim-rent', withMutationLock(async (req, res) => {
+app.post('/api/wallets/reclaim-rent', withGlobalLock('reclaim-rent', async (req, res) => {
   const mintAddress = req.body && req.body.mintAddress ? requireMint(req.body.mintAddress) : null;
   const result = await walletManager.reclaimRentAndRewards(mintAddress);
   res.json(result);
@@ -702,7 +754,7 @@ app.post('/api/launch/preflight', async (req, res) => {
   }
 });
 
-app.post('/api/launch/execute', withMutationLock(async (req, res) => {
+app.post('/api/launch/execute', withGlobalLock('launch', async (req, res) => {
   if (refusePublicRpcLive(res)) return;
   const body = req.body || {};
   const { tokenName, tokenSymbol, tokenDescription, tokenMetadataUri } = body;
@@ -781,10 +833,22 @@ app.post('/api/launch/execute', withMutationLock(async (req, res) => {
 
   tradingEngine.setActiveToken(launchResult.mint, initialHoldings);
   const curveSol = Number(launchResult.curveSol);
+  const liveDesk = walletManager.simulationMode !== true;
+  const priceSol = spotPrice(Number.isFinite(curveSol) ? curveSol : 0);
+  if (liveDesk && launchResult.simulation !== true) {
+    tradingEngine.noteCurve({
+      mint: launchResult.mint,
+      priceSol,
+      realSol: Number.isFinite(curveSol) ? curveSol : 0,
+      complete: false,
+      simulated: false,
+      progressPct: Number.isFinite(Number(launchResult.bondingProgressPct)) ? Number(launchResult.bondingProgressPct) : 0
+    });
+  }
   const launchMeta = {
-    simulated: launchResult.simulation === true,
+    simulated: walletManager.simulationMode === true && launchResult.simulation !== false,
     curveSol: Number.isFinite(curveSol) ? curveSol : 0,
-    priceSol: spotPrice(Number.isFinite(curveSol) ? curveSol : 0),
+    priceSol,
     symbol: tokenSymbol,
     name: tokenName
   };
@@ -894,7 +958,9 @@ app.get('/api/research/origin/:mint', async (req, res) => {
   try {
     const mint = requireMint(req.params.mint);
     if (safetyChecks.isSimLaunch(mint)) {
-      return res.json({ success: true, origin: { status: 'na', reason: 'Simulated launch — not on-chain' } });
+      const exists = await safetyChecks.mintExistsOnChain(mint);
+      if (exists === true) safetyChecks.clearSimLaunch(mint);
+      else return res.json({ success: true, origin: { status: 'na', reason: 'Simulated launch — not on-chain' } });
     }
     const { originLookup } = require('./research/origin');
     const origin = await originLookup.get(mint);
@@ -906,16 +972,20 @@ app.get('/api/research/origin/:mint', async (req, res) => {
 
 farmRideScanner.mountRoutes(app);
 
-app.get('/api/research/farm-ride/:mint', (req, res) => {
+app.get('/api/research/farm-ride/:mint', async (req, res) => {
   try {
     const mint = requireMint(req.params.mint);
     if (safetyChecks.isSimLaunch(mint)) {
-      return res.json({
-        success: true,
-        enabled: false,
-        simulation: true,
-        decision: { eligible: false, reasons: ['Simulated launch — not on-chain'] }
-      });
+      const exists = await safetyChecks.mintExistsOnChain(mint);
+      if (exists === true) safetyChecks.clearSimLaunch(mint);
+      else {
+        return res.json({
+          success: true,
+          enabled: false,
+          simulation: true,
+          decision: { eligible: false, reasons: ['Simulated launch — not on-chain'] }
+        });
+      }
     }
     res.json({ success: true, ...tradingEngine.reviewFarmRide(mint, {}) });
   } catch (err) {
@@ -1024,7 +1094,9 @@ app.get('/api/chart/candles', async (req, res) => {
     const mint = requireMint(req.query.mint);
     const tf = String(req.query.tf || '1m');
     if (safetyChecks.isSimLaunch(mint)) {
-      return res.json({ success: true, ...safetyChecks.simLaunchChart(mint, tf) });
+      const exists = await safetyChecks.mintExistsOnChain(mint);
+      if (exists === true) safetyChecks.clearSimLaunch(mint);
+      else return res.json({ success: true, ...safetyChecks.simLaunchChart(mint, tf) });
     }
     const data = await pumpfun.getChartCandles(mint, tf);
     const supply = await readMintSupply(walletManager.connection, mint);
@@ -1079,7 +1151,7 @@ app.post('/api/trading/track', (req, res) => {
   }
 });
 
-app.post('/api/trading/buy', withMutationLock(async (req, res) => {
+app.post('/api/trading/buy', withWalletTradeLock('buy', async (req, res) => {
   if (refusePublicRpcLive(res)) return;
   const solAmount = requireManualSolAmount(req.body && req.body.solAmount);
   const walletAddresses = Array.isArray(req.body && req.body.walletAddresses)
@@ -1089,7 +1161,7 @@ app.post('/api/trading/buy', withMutationLock(async (req, res) => {
   res.status(result.success ? 200 : 502).json(result);
 }));
 
-app.post('/api/trading/sell', withMutationLock(async (req, res) => {
+app.post('/api/trading/sell', withWalletTradeLock('sell', async (req, res) => {
   if (refusePublicRpcLive(res)) return;
   const pct = requireSellPct(req.body && req.body.pct);
   const walletAddresses = Array.isArray(req.body && req.body.walletAddresses)
@@ -1099,13 +1171,17 @@ app.post('/api/trading/sell', withMutationLock(async (req, res) => {
   res.status(result.success ? 200 : 502).json(result);
 }));
 
-app.post('/api/trading/cascade-sell', withMutationLock(async (req, res) => {
-  if (refusePublicRpcLive(res)) return;
-  const delayMs = req.body && req.body.delayMs !== undefined ? Number(req.body.delayMs) : 1000;
-  const pct = requireSellPct(req.body && req.body.pct !== undefined ? req.body.pct : 100);
-  const result = await tradingEngine.executeCascadeSell(delayMs, pct);
-  res.status(result.success ? 200 : 502).json(result);
-}));
+app.post('/api/trading/cascade-sell', async (req, res) => {
+  try {
+    if (refusePublicRpcLive(res)) return;
+    const delayMs = req.body && req.body.delayMs !== undefined ? Number(req.body.delayMs) : 1000;
+    const pct = requireSellPct(req.body && req.body.pct !== undefined ? req.body.pct : 100);
+    const result = await tradingEngine.executeCascadeSell(delayMs, pct);
+    res.status(result.success ? 200 : 502).json(result);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
 
 function slotConnection() {
   return rpc.connection;

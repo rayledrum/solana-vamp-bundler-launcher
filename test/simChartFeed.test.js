@@ -89,7 +89,7 @@ describe('local sim launch chart and safety', { concurrency: false }, () => {
       api.noteOwnLaunch(simMint, { simulated: true, curveSol: 0.35, priceSol: price, symbol: 'SIM', name: 'Paper' });
       const report = await api.report(simMint);
       assert.equal(api.isSimLaunch(simMint), true);
-      assert.equal(calls.length, 0);
+      assert.deepEqual(calls, ['rpc']);
       assert.equal(warnings.some(line => /\[pump\]|HTTP 404/.test(line)), false);
       assert.equal(report.simulated, true);
       assert.equal(report.ownLaunch, true);

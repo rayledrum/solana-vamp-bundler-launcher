@@ -1,3 +1,5 @@
+const { PublicKey } = require('@solana/web3.js');
+const { TOKEN_2022_PROGRAM_ID } = require('@solana/spl-token');
 const walletManager = require('./walletManager');
 const pumpfun = require('./pumpfun');
 const config = require('./config');
@@ -28,6 +30,9 @@ const { DEFAULT_LADDER, freshState, planExit, noteFill } = require('./research/e
 const { buildExitAlert, planBleedExit, applyEntryGate, assessMint, entryDecision } = require('./research/bleedExit');
 const { scoreFarmEntry, planFarmExit } = require('./research/farmRide');
 const { createVolumeStrategy, readBumpLimits, delayMs } = require('./volumeStrategy');
+
+const ATA_RENT_SOL = 0.002;
+const LIVE_BUY_BUFFER_SOL = 0.003;
 
 class TradingEngine {
   constructor() {
@@ -331,7 +336,8 @@ class TradingEngine {
         }
       }
       if (this.activeToken !== mint) return;
-      if (!failed) this.seededMint = mint;
+      const held = [...balances.values()].some(row => row && Number(row.ui) > 0);
+      if (!failed && held) this.seededMint = mint;
       this.publishPnl(mint);
       this.broadcast('HOLDINGS_SEEDED', { mint });
     })();
@@ -623,10 +629,51 @@ class TradingEngine {
     });
     if (!initialInvestments.length && walletManager.simulationMode) this.restoreSimPositions(mint);
     else if (walletManager.simulationMode) this.persistSimMint(mint);
-    this.broadcast('TOKEN_TRACKED', { mint, positionsCount: this.positions.size });
+    this.broadcast('TOKEN_TRACKED', { mint, positionsCount: this.positions.size, simLaunch: Boolean(mint && safetyChecks.isSimLaunch(mint)) });
     if (walletManager.simulationMode && mint) this.publishPnl(mint);
     this.connectPumpPortal(mint);
     if (this.onMintChange) this.onMintChange(mint);
+  }
+
+  async releaseSimTokenForLive() {
+    const mint = this.activeToken;
+    if (!mint || !safetyChecks.isSimLaunch(mint)) return null;
+    const onChain = await this.mintAccountExists(mint);
+    if (onChain === true) {
+      if (typeof safetyChecks.clearSimLaunch === 'function') safetyChecks.clearSimLaunch(mint);
+      return null;
+    }
+    if (onChain !== false) return null;
+    this.setActiveToken(null);
+    return mint;
+  }
+
+  async mintAccountExists(mint) {
+    const connection = walletManager.connection;
+    if (!connection || typeof connection.getAccountInfo !== 'function') return null;
+    try {
+      const info = await connection.getAccountInfo(new PublicKey(mint), 'confirmed');
+      if (!info || !info.owner || typeof info.owner.equals !== 'function') return false;
+      return info.owner.equals(config.TOKEN_PROGRAM_ID) || info.owner.equals(TOKEN_2022_PROGRAM_ID);
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async liveMintRefusal(mint) {
+    if (typeof this.liveMintCheck === 'function') return this.liveMintCheck(mint);
+    const onChain = await this.mintAccountExists(mint);
+    if (onChain === true) {
+      if (safetyChecks.isSimLaunch(mint) && typeof safetyChecks.clearSimLaunch === 'function') {
+        safetyChecks.clearSimLaunch(mint);
+      }
+      return null;
+    }
+    if (onChain === false && safetyChecks.isSimLaunch(mint)) {
+      return 'This token is a SIM launch — load a real CA to trade live';
+    }
+    if (onChain === false) return 'This mint was not found on-chain. Load a real CA to trade live.';
+    return 'Could not verify this mint on-chain. Live trade was not sent.';
   }
 
   async getLiveStats() {
@@ -731,8 +778,12 @@ class TradingEngine {
 
     const devPos = this.positions.get(master.address) || { tokens: 0, solInvested: 0, costKnown: true };
     const livePrice = !walletManager.simulationMode && this.priceMint === mint && this.priceSol > 0 ? this.priceSol : null;
+    const curvePrice = !walletManager.simulationMode && this.curve && this.curve.mint === mint && Number(this.curve.priceSol) > 0
+      ? Number(this.curve.priceSol)
+      : null;
+    const mark = livePrice != null ? livePrice : curvePrice;
     const valueOf = (tokens) => {
-      if (livePrice != null) return tokens * livePrice;
+      if (mark != null) return tokens * mark;
       if (!walletManager.simulationMode) return 0;
       return this.simHoldingValue(tokens);
     };
@@ -742,7 +793,7 @@ class TradingEngine {
       if (!walletManager.simulationMode) {
         const book = { ...(this.costBooks.get(this.bookKey(mint, address)) || emptyBook()) };
         if (position.costKnown === false) book.costKnown = false;
-        const quote = quotePosition(book, tokens, livePrice);
+        const quote = quotePosition(book, tokens, mark);
         return {
           tokens,
           solInvested: quote.costKnown ? Number((quote.costBasisSol || 0).toFixed(4)) : null,
@@ -1004,8 +1055,419 @@ class TradingEngine {
   }
 
   sessionBuyWouldExceed(sol) {
-    const next = (Number(this.sessionSpentSol) || 0) + Math.max(0, Number(sol) || 0);
+    const next = (Number(this.sessionSpentSol) || 0)
+      + (Number(this.sessionReservedSol) || 0)
+      + Math.max(0, Number(sol) || 0);
     return next > config.MAX_SOL_PER_SESSION + 1e-9;
+  }
+
+  holdSession(sol) {
+    const amount = Math.max(0, Number(sol) || 0);
+    this.sessionReservedSol = (Number(this.sessionReservedSol) || 0) + amount;
+    return amount;
+  }
+
+  releaseSessionHold(sol) {
+    const amount = Math.max(0, Number(sol) || 0);
+    this.sessionReservedSol = Math.max(0, (Number(this.sessionReservedSol) || 0) - amount);
+  }
+
+  tallyTradeResults(results) {
+    let failures = 0;
+    let unconfirmed = 0;
+    let skipped = 0;
+    let successCount = 0;
+    for (const row of results || []) {
+      if (!row) continue;
+      if (row.unconfirmed) unconfirmed += 1;
+      else if (row.skipped) skipped += 1;
+      else if (/success/i.test(String(row.status || ''))) successCount += 1;
+      else failures += 1;
+    }
+    return { failures, unconfirmed, skipped, successCount };
+  }
+
+  async readSellBalance(signer, mint, sellPct) {
+    let uiBalance = await this.onChainTokenUi(signer, mint);
+    if (uiBalance > 0 || sellPct !== 100) return uiBalance;
+    const retries = this.zeroBalanceRetries == null ? 2 : this.zeroBalanceRetries;
+    const delay = this.zeroBalanceDelayMs == null ? 500 : this.zeroBalanceDelayMs;
+    for (let attempt = 0; attempt < retries; attempt += 1) {
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      uiBalance = await this.onChainTokenUi(signer, mint);
+      if (uiBalance > 0) return uiBalance;
+    }
+    return uiBalance;
+  }
+
+  emptySellResult(addr, sellPct) {
+    const recorded = Number((this.positions.get(addr) || {}).tokens) || 0;
+    if (sellPct === 100 && recorded > 0) {
+      return {
+        address: addr,
+        tokensSold: 0,
+        status: `Failed: chain balance is 0 after retries but the recorded position is ${recorded} tokens`
+      };
+    }
+    if (sellPct === 100) {
+      return {
+        address: addr,
+        tokensSold: 0,
+        skipped: true,
+        status: 'Skipped: chain balance is 0 and the recorded position is 0'
+      };
+    }
+    return null;
+  }
+
+  noteUnconfirmed(entry) {
+    if (!entry || !entry.signature || walletManager.simulationMode) return;
+    if (!this.unconfirmedFills) this.unconfirmedFills = [];
+    if (this.unconfirmedFills.some(row => row.signature === entry.signature)) return;
+    this.unconfirmedFills.push({
+      signature: entry.signature,
+      address: entry.address,
+      mint: entry.mint,
+      side: entry.side,
+      solAmount: entry.solAmount == null ? null : entry.solAmount,
+      at: entry.at || Date.now()
+    });
+    this.scheduleReconcile();
+  }
+
+  scheduleReconcile() {
+    if (this.reconcileTimer || walletManager.simulationMode) return;
+    const delay = this.reconcileDelayMs == null ? 4000 : this.reconcileDelayMs;
+    if (!(delay >= 0)) return;
+    this.reconcileTimer = setTimeout(() => {
+      this.reconcileTimer = null;
+      this.reconcileUnconfirmed().catch(() => {});
+    }, delay);
+    if (this.reconcileTimer && typeof this.reconcileTimer.unref === 'function') this.reconcileTimer.unref();
+  }
+
+  async reconcileUnconfirmed() {
+    const pending = (this.unconfirmedFills || []).slice();
+    if (!pending.length || walletManager.simulationMode) return { checked: 0, landed: 0 };
+    if (!this.reconcilingSigs) this.reconcilingSigs = new Set();
+    let payload = null;
+    try {
+      payload = await walletManager.connection.getSignatureStatuses(
+        pending.map(row => row.signature),
+        { searchTransactionHistory: true }
+      );
+    } catch (err) {
+      this.scheduleReconcile();
+      return { checked: pending.length, landed: 0 };
+    }
+    const rows = payload && payload.value ? payload.value : [];
+    const keep = [];
+    let landed = 0;
+    for (let i = 0; i < pending.length; i += 1) {
+      const entry = pending[i];
+      const row = rows[i];
+      if (!row) {
+        if (Date.now() - entry.at < (this.unconfirmedTtlMs || 180000)) keep.push(entry);
+        continue;
+      }
+      if (row.err) {
+        this.broadcast('TRADE_RECONCILED', {
+          signature: entry.signature,
+          address: entry.address,
+          mint: entry.mint,
+          side: entry.side,
+          status: 'failed'
+        });
+        continue;
+      }
+      const confirmation = row.confirmationStatus;
+      const confirmed = confirmation === 'confirmed' || confirmation === 'finalized'
+        || (confirmation !== 'processed' && (row.confirmations == null || row.confirmations >= 1));
+      if (!confirmed) {
+        keep.push(entry);
+        continue;
+      }
+      if (this.reconcilingSigs.has(entry.signature)) {
+        keep.push(entry);
+        continue;
+      }
+      this.reconcilingSigs.add(entry.signature);
+      let applied = false;
+      try {
+        applied = await this.applyReconciledFill(entry);
+      } catch (err) {
+        applied = false;
+      } finally {
+        this.reconcilingSigs.delete(entry.signature);
+      }
+      if (applied) landed += 1;
+      else keep.push(entry);
+    }
+    this.unconfirmedFills = keep;
+    if (keep.length) this.scheduleReconcile();
+    return { checked: pending.length, landed };
+  }
+
+  async applyReconciledFill(entry) {
+    if (!entry || !entry.signature) return false;
+    if (!this.appliedLiveSigs) this.appliedLiveSigs = new Set();
+    if (this.appliedLiveSigs.has(entry.signature)) return true;
+    const settled = await this.confirmedFill(entry.signature, entry.address, entry.mint);
+    if (!settled) return false;
+    this.appliedLiveSigs.add(entry.signature);
+    const sameMint = this.activeToken === entry.mint;
+    const previous = this.positions.get(entry.address) || { tokens: 0, solInvested: 0, costKnown: true };
+    if (entry.side === 'sell') {
+      let postTokens = settled.postUi;
+      if (postTokens == null && sameMint) {
+        const signer = walletManager.resolveSigner(entry.address);
+        if (signer) postTokens = await this.onChainTokenUi(signer, entry.mint);
+      }
+      if (postTokens == null) postTokens = Math.max(0, (Number(previous.tokens) || 0) - Math.max(0, -(settled.delta || 0)));
+      const sold = Math.max(0, settled.delta != null ? -settled.delta : (Number(previous.tokens) || 0) - postTokens);
+      const solReceived = settled.solDelta != null
+        ? Math.max(0, -settled.solDelta)
+        : Math.max(0, pumpfun.calculateSellOutput(sold, 15) - knownTradeFeeSol(config.PRIORITY_FEE_SOL));
+      if (sameMint) {
+        const position = this.positions.get(entry.address) || { tokens: postTokens, solInvested: 0, costKnown: true };
+        position.tokens = postTokens;
+        this.positions.set(entry.address, position);
+        this.noteSessionSell(solReceived);
+        walletManager.invalidateLiveBalances();
+        walletManager.noteTokenBalance(entry.address, entry.mint, postTokens);
+        this.noteFill(entry.mint, entry.address, { side: 'sell', tokensSold: sold, solReceived });
+      }
+      this.ingestExternalTrade({
+        txType: 'sell',
+        solAmount: solReceived,
+        tokenAmount: sold,
+        priceSol: sold > 0 ? solReceived / sold : null,
+        traderPublicKey: entry.address,
+        signature: entry.signature,
+        mint: entry.mint,
+        own: true,
+        label: this.fillLabel('sell', solReceived, entry.address),
+        simulated: false,
+        source: 'wallet'
+      });
+    } else {
+      let postTokens = settled.postUi;
+      if (postTokens == null && sameMint) {
+        const signer = walletManager.resolveSigner(entry.address);
+        if (signer) postTokens = await this.onChainTokenUi(signer, entry.mint);
+      }
+      const tokensOut = Math.max(0, settled.delta != null ? settled.delta : 0);
+      if (postTokens == null) postTokens = (Number(previous.tokens) || 0) + tokensOut;
+      const solSpent = settled.solDelta != null
+        ? Math.max(0, settled.solDelta)
+        : (Number(entry.solAmount) || 0) + knownTradeFeeSol(config.PRIORITY_FEE_SOL);
+      if (sameMint) {
+        const position = this.positions.get(entry.address) || { tokens: 0, solInvested: 0, costKnown: true };
+        position.tokens = postTokens;
+        if (position.costKnown === false) position.solInvested = null;
+        else position.solInvested = (Number(position.solInvested) || 0) + solSpent;
+        this.positions.set(entry.address, position);
+        this.noteSessionBuy(solSpent);
+        walletManager.invalidateLiveBalances();
+        walletManager.noteTokenBalance(entry.address, entry.mint, postTokens);
+        this.noteFill(entry.mint, entry.address, { side: 'buy', tokensBought: tokensOut, solSpent });
+      }
+      this.ingestExternalTrade({
+        txType: 'buy',
+        solAmount: solSpent,
+        tokenAmount: tokensOut,
+        priceSol: tokensOut > 0 ? solSpent / tokensOut : null,
+        traderPublicKey: entry.address,
+        signature: entry.signature,
+        mint: entry.mint,
+        own: true,
+        label: this.fillLabel('buy', solSpent, entry.address),
+        simulated: false,
+        source: 'wallet'
+      });
+    }
+    this.broadcast('TRADE_RECONCILED', {
+      signature: entry.signature,
+      address: entry.address,
+      mint: entry.mint,
+      side: entry.side,
+      status: 'confirmed'
+    });
+    return true;
+  }
+
+  async liveBuyWallet({ address, signer, mint, amountPerWallet, reserved }) {
+    try {
+      if (this.activeToken !== mint) {
+        return { address, solSpent: 0, tokensBought: 0, status: 'Error: active token changed' };
+      }
+      const tx = await this.portalFetch({
+        publicKey: address,
+        action: 'buy',
+        mint,
+        denominatedInSol: 'true',
+        amount: amountPerWallet,
+        slippage: config.SLIPPAGE_PCT,
+        priorityFee: config.PRIORITY_FEE_SOL,
+        pool: this.tradePool()
+      });
+      tx.sign([signer]);
+      const signature = await sendAndConfirmVersioned(walletManager.connection, tx);
+      const settled = await this.confirmedFill(signature, address, mint);
+      const previous = (this.positions.get(address) || { tokens: 0, solInvested: 0 });
+      let postTokens = settled ? settled.postUi : null;
+      if (postTokens == null) postTokens = await this.onChainTokenUi(signer, mint);
+      const tokensOut = settled ? Math.max(0, settled.delta) : Math.max(0, postTokens - previous.tokens);
+      const solSpent = settled && settled.solDelta != null
+        ? Math.max(0, settled.solDelta)
+        : amountPerWallet + knownTradeFeeSol(config.PRIORITY_FEE_SOL);
+      const position = this.positions.get(address) || { tokens: 0, solInvested: 0, costKnown: true };
+      position.tokens = postTokens;
+      if (position.costKnown === false) position.solInvested = null;
+      else position.solInvested = (Number(position.solInvested) || 0) + solSpent;
+      this.positions.set(address, position);
+      this.noteSessionBuy(solSpent);
+      walletManager.invalidateLiveBalances();
+      walletManager.noteTokenBalance(address, mint, postTokens);
+      this.noteFill(mint, address, { side: 'buy', tokensBought: tokensOut, solSpent });
+      if (!this.appliedLiveSigs) this.appliedLiveSigs = new Set();
+      this.appliedLiveSigs.add(signature);
+      this.ingestExternalTrade({
+        txType: 'buy',
+        solAmount: solSpent,
+        tokenAmount: tokensOut,
+        priceSol: tokensOut > 0 ? solSpent / tokensOut : null,
+        traderPublicKey: address,
+        signature,
+        mint,
+        own: true,
+        label: this.fillLabel('buy', solSpent, address),
+        simulated: false,
+        source: 'wallet'
+      });
+      return {
+        address,
+        solSpent,
+        tokensBought: tokensOut,
+        txSignature: signature,
+        status: 'Success'
+      };
+    } catch (err) {
+      if (err && err.unconfirmed && err.signature) {
+        this.noteUnconfirmed({
+          signature: err.signature,
+          address,
+          mint,
+          side: 'buy',
+          solAmount: amountPerWallet
+        });
+        walletManager.invalidateLiveBalances();
+        return {
+          address,
+          solSpent: 0,
+          tokensBought: 0,
+          txSignature: err.signature,
+          status: 'Unconfirmed',
+          unconfirmed: true
+        };
+      }
+      return {
+        address,
+        solSpent: 0,
+        tokensBought: 0,
+        status: 'Failed: ' + (err && err.message ? err.message : 'trade failed')
+      };
+    } finally {
+      if (reserved) this.releaseSessionHold(reserved);
+    }
+  }
+
+  async liveSellWallet({ address, signer, mint, sellPct, fraction, pinned, reserved }) {
+    try {
+      if (!pinned && this.activeToken !== mint) {
+        return { address, tokensSold: 0, status: 'Error: active token changed' };
+      }
+      const uiBalance = await this.readSellBalance(signer, mint, sellPct);
+      if (!(uiBalance > 0)) {
+        const empty = this.emptySellResult(address, sellPct);
+        if (empty) return empty;
+        return { address, tokensSold: 0, status: noTokensMessage(address, mint) };
+      }
+      const sellAll = sellPct === 100;
+      const tokensToSell = sellAll ? uiBalance : uiBalance * fraction;
+      const tx = await this.portalFetch({
+        publicKey: address,
+        action: 'sell',
+        mint,
+        denominatedInSol: 'false',
+        amount: sellAll ? '100%' : tokensToSell,
+        slippage: config.SLIPPAGE_PCT,
+        priorityFee: config.PRIORITY_FEE_SOL,
+        pool: this.tradePool()
+      });
+      tx.sign([signer]);
+      const signature = await sendAndConfirmVersioned(walletManager.connection, tx);
+      const settled = await this.confirmedFill(signature, address, mint);
+      const postTokens = settled ? settled.postUi : await this.onChainTokenUi(signer, mint);
+      const sold = settled ? Math.max(0, -settled.delta) : Math.max(0, uiBalance - postTokens);
+      const solReceived = settled && settled.solDelta != null
+        ? Math.max(0, -settled.solDelta)
+        : Math.max(0, pumpfun.calculateSellOutput(sold || tokensToSell, 15) - knownTradeFeeSol(config.PRIORITY_FEE_SOL));
+      const position = this.positions.get(address) || { tokens: uiBalance, solInvested: 0 };
+      position.tokens = postTokens;
+      this.positions.set(address, position);
+      this.noteSessionSell(solReceived);
+      walletManager.invalidateLiveBalances();
+      walletManager.noteTokenBalance(address, mint, postTokens);
+      this.noteFill(mint, address, { side: 'sell', tokensSold: sold, solReceived });
+      if (!this.appliedLiveSigs) this.appliedLiveSigs = new Set();
+      this.appliedLiveSigs.add(signature);
+      this.ingestExternalTrade({
+        txType: 'sell',
+        solAmount: solReceived,
+        tokenAmount: sold,
+        priceSol: sold > 0 ? solReceived / sold : null,
+        traderPublicKey: address,
+        signature,
+        mint,
+        own: true,
+        label: this.fillLabel('sell', solReceived, address),
+        simulated: false,
+        source: 'wallet'
+      });
+      return {
+        address,
+        tokensSold: sold,
+        solReceived: Number(solReceived.toFixed(4)),
+        txSignature: signature,
+        status: 'Success'
+      };
+    } catch (err) {
+      if (err && err.unconfirmed && err.signature) {
+        this.noteUnconfirmed({
+          signature: err.signature,
+          address,
+          mint,
+          side: 'sell',
+          solAmount: null
+        });
+        walletManager.invalidateLiveBalances();
+        return {
+          address,
+          tokensSold: 0,
+          txSignature: err.signature,
+          status: 'Unconfirmed',
+          unconfirmed: true
+        };
+      }
+      return {
+        address,
+        tokensSold: 0,
+        status: 'Failed: ' + (err && err.message ? err.message : 'trade failed')
+      };
+    } finally {
+      if (reserved) this.releaseSessionHold(reserved);
+    }
   }
 
   noteSessionBuy(sol) {
@@ -1016,10 +1478,17 @@ class TradingEngine {
     this.sessionSpentSol = Math.max(0, (Number(this.sessionSpentSol) || 0) - Math.max(0, Number(sol) || 0));
   }
 
+  liveBuyOverheadSol() {
+    const priority = Number(config.PRIORITY_FEE_SOL);
+    const fee = Number.isFinite(priority) && priority > 0 ? priority : 0;
+    return fee + ATA_RENT_SOL + LIVE_BUY_BUFFER_SOL;
+  }
+
   spendableSol(address) {
     const balance = this.walletSol(address);
     if (balance == null || !Number.isFinite(balance)) return null;
-    return balance - knownTradeFeeSol(config.PRIORITY_FEE_SOL);
+    if (walletManager.simulationMode) return balance - knownTradeFeeSol(config.PRIORITY_FEE_SOL);
+    return balance - this.liveBuyOverheadSol();
   }
 
   async executeBuy({ solAmount, walletAddresses = [], manual = false } = {}) {
@@ -1044,38 +1513,40 @@ class TradingEngine {
     if (!isSim && targets.some(addr => this.walletSol(addr) == null)) {
       try { await walletManager.readLiveSolMap(); } catch (err) { /* the spend check reports an unavailable balance */ }
     }
+    if (!isSim) {
+      const refusal = await this.liveMintRefusal(mint);
+      if (refusal) throw new ValidationError(refusal);
+    }
 
-    const results = [];
-    let totalBoughtTokens = 0;
-    let totalSpentSol = 0;
-    let failures = 0;
-
+    const slots = [];
     for (const addr of targets) {
       if (this.activeToken !== mint) break;
+      const slot = { result: null, run: null };
+      slots.push(slot);
       const signer = walletManager.resolveSigner(addr);
       if (!signer) {
-        failures += 1;
-        results.push({ address: addr, solSpent: 0, tokensBought: 0, status: 'Error: unknown wallet' });
+        slot.result = { address: addr, solSpent: 0, tokensBought: 0, status: 'Error: unknown wallet' };
         continue;
       }
       const spendable = this.spendableSol(addr);
       if (spendable == null || amountPerWallet > spendable + 1e-9) {
-        failures += 1;
         const held = this.walletSol(addr);
+        const needed = amountPerWallet + (isSim ? knownTradeFeeSol(config.PRIORITY_FEE_SOL) : this.liveBuyOverheadSol());
         const status = spendable == null
           ? 'Error: SOL balance is unavailable'
-          : `Error: Insufficient SOL: wallet holds ${held} SOL, which is not enough for ${amountPerWallet} SOL plus the fee reserve`;
-        results.push({ address: addr, solSpent: 0, tokensBought: 0, status });
+          : `Insufficient SOL: wallet holds ${held} SOL, which cannot cover ${amountPerWallet} SOL plus the priority fee, ATA rent, and buffer (${Number(needed.toFixed(6))} SOL needed)`;
+        slot.result = { address: addr, solSpent: 0, tokensBought: 0, status };
         continue;
       }
+      let reserved = 0;
       if (!manual) {
         try {
           this.reserveSession(amountPerWallet);
         } catch (err) {
-          failures += 1;
-          results.push({ address: addr, solSpent: 0, tokensBought: 0, status: 'Error: ' + err.message });
+          slot.result = { address: addr, solSpent: 0, tokensBought: 0, status: 'Error: ' + err.message };
           continue;
         }
+        if (!isSim) reserved = this.holdSession(amountPerWallet);
       }
 
       if (isSim) {
@@ -1092,8 +1563,6 @@ class TradingEngine {
         this.persistSimMint(mint);
         walletManager.save();
         this.noteSessionBuy(amountPerWallet);
-        totalBoughtTokens += tokensOut;
-        totalSpentSol += amountPerWallet;
         this.noteFill(mint, addr, { side: 'buy', tokensBought: tokensOut, solSpent: amountPerWallet });
         this.broadcast('PUBLIC_TRADE', {
           txType: 'buy',
@@ -1108,90 +1577,46 @@ class TradingEngine {
           confirmed: true,
           timestamp: Date.now()
         });
-        results.push({
+        slot.result = {
           address: addr,
           solSpent: amountPerWallet,
           tokensBought: tokensOut,
           status: 'Simulated Success'
-        });
+        };
         continue;
       }
 
-      try {
-        const tx = await this.portalFetch({
-          publicKey: addr,
-          action: 'buy',
-          mint,
-          denominatedInSol: 'true',
-          amount: amountPerWallet,
-          slippage: config.SLIPPAGE_PCT,
-          priorityFee: config.PRIORITY_FEE_SOL,
-          pool: this.tradePool()
-        });
-        tx.sign([signer]);
-        const signature = await sendAndConfirmVersioned(walletManager.connection, tx);
-        const settled = await this.confirmedFill(signature, addr, mint);
-        const previous = (this.positions.get(addr) || { tokens: 0, solInvested: 0 });
-        let postTokens = settled ? settled.postUi : null;
-        if (postTokens == null) postTokens = await this.onChainTokenUi(signer, mint);
-        const tokensOut = settled ? Math.max(0, settled.delta) : Math.max(0, postTokens - previous.tokens);
-        const solSpent = settled && settled.solDelta != null
-          ? Math.max(0, settled.solDelta)
-          : amountPerWallet + knownTradeFeeSol(config.PRIORITY_FEE_SOL);
-        const position = this.positions.get(addr) || { tokens: 0, solInvested: 0, costKnown: true };
-        position.tokens = postTokens;
-        if (position.costKnown === false) position.solInvested = null;
-        else position.solInvested = (Number(position.solInvested) || 0) + solSpent;
-        this.positions.set(addr, position);
-        this.noteSessionBuy(solSpent);
-        totalBoughtTokens += tokensOut;
-        totalSpentSol += solSpent;
-        walletManager.invalidateLiveBalances();
-        walletManager.noteTokenBalance(addr, mint, postTokens);
-        this.noteFill(mint, addr, { side: 'buy', tokensBought: tokensOut, solSpent });
-        this.ingestExternalTrade({
-          txType: 'buy',
-          solAmount: solSpent,
-          tokenAmount: tokensOut,
-          priceSol: tokensOut > 0 ? solSpent / tokensOut : null,
-          traderPublicKey: addr,
-          signature,
-          mint,
-          own: true,
-          label: this.fillLabel('buy', solSpent, addr),
-          simulated: false,
-          source: 'wallet'
-        });
-        results.push({
-          address: addr,
-          solSpent,
-          tokensBought: tokensOut,
-          txSignature: signature,
-          status: 'Success'
-        });
-      } catch (err) {
-        failures += 1;
-        results.push({
-          address: addr,
-          solSpent: 0,
-          tokensBought: 0,
-          status: 'Failed: ' + err.message
-        });
-      }
+      slot.run = () => this.liveBuyWallet({ address: addr, signer, mint, amountPerWallet, reserved });
     }
 
-    const successCount = results.length - failures;
+    const pending = slots.filter(slot => slot.run);
+    if (pending.length) {
+      await Promise.all(pending.map(async slot => {
+        slot.result = await slot.run();
+      }));
+    }
+    const results = slots.map(slot => slot.result).filter(Boolean);
+    let totalBoughtTokens = 0;
+    let totalSpentSol = 0;
+    for (const row of results) {
+      if (!row || !/success/i.test(String(row.status || ''))) continue;
+      totalBoughtTokens += Number(row.tokensBought) || 0;
+      totalSpentSol += Number(row.solSpent) || 0;
+    }
+    const tally = this.tallyTradeResults(results);
     this.broadcast('BUY_EXECUTED', {
       mint,
       amountPerWallet,
       totalBoughtTokens,
       totalSpentSol: Number(totalSpentSol.toFixed(4)),
       priceSol: totalBoughtTokens > 0 ? totalSpentSol / totalBoughtTokens : null,
-      resultsCount: successCount
+      resultsCount: tally.successCount,
+      results
     });
 
     return this.tradeError({
-      success: failures === 0 && successCount > 0,
+      success: tally.failures === 0 && tally.unconfirmed === 0 && tally.successCount > 0,
+      unconfirmed: tally.unconfirmed > 0,
       simulation: isSim,
       amountPerWallet,
       totalBoughtTokens,
@@ -1350,18 +1775,17 @@ class TradingEngine {
     if (!isSim) assertLiveTrading();
     const targets = this.knownTargets(walletAddresses);
     for (const addr of targets) assertSpendAllowed(addr, 'trade');
+    if (!isSim) {
+      const refusal = await this.liveMintRefusal(mint);
+      if (refusal) throw new ValidationError(refusal);
+    }
 
-    const results = [];
-    let totalSoldTokens = 0;
-    let totalReceivedSol = 0;
-    let failures = 0;
-
+    const slots = [];
     for (const addr of targets) {
       if (!pinned && this.activeToken !== mint) break;
       const signer = walletManager.resolveSigner(addr);
       if (!signer) {
-        failures += 1;
-        results.push({ address: addr, tokensSold: 0, status: 'Error: unknown wallet' });
+        slots.push({ result: { address: addr, tokensSold: 0, status: 'Error: unknown wallet' } });
         continue;
       }
 
@@ -1369,15 +1793,13 @@ class TradingEngine {
         const position = this.positions.get(addr);
         if (!position || position.tokens <= 0) {
           if (sellPct === 100) continue;
-          failures += 1;
-          results.push({ address: addr, tokensSold: 0, status: 'Error: no tokens to sell' });
+          slots.push({ result: { address: addr, tokensSold: 0, status: 'Error: no tokens to sell' } });
           continue;
         }
         const tokensToSell = Math.floor(position.tokens * fraction);
         if (tokensToSell <= 0) {
           if (sellPct === 100) continue;
-          failures += 1;
-          results.push({ address: addr, tokensSold: 0, status: 'Error: sell size rounded to 0' });
+          slots.push({ result: { address: addr, tokensSold: 0, status: 'Error: sell size rounded to 0' } });
           continue;
         }
         const quoted = this.simSolOut(tokensToSell);
@@ -1390,8 +1812,6 @@ class TradingEngine {
         this.applySimReserves('sell', solGained, tokensToSell);
         this.persistSimMint(mint);
         walletManager.save();
-        totalSoldTokens += tokensToSell;
-        totalReceivedSol += solGained;
         this.noteSessionSell(solGained);
         this.noteFill(mint, addr, { side: 'sell', tokensSold: tokensToSell, solReceived: solGained });
         this.broadcast('PUBLIC_TRADE', {
@@ -1407,101 +1827,57 @@ class TradingEngine {
           confirmed: true,
           timestamp: Date.now()
         });
-        results.push({
-          address: addr,
-          tokensSold: tokensToSell,
-          solReceived: Number(solGained.toFixed(4)),
-          status: 'Simulated Success'
+        slots.push({
+          result: {
+            address: addr,
+            tokensSold: tokensToSell,
+            solReceived: Number(solGained.toFixed(4)),
+            status: 'Simulated Success'
+          }
         });
         continue;
       }
 
-      try {
-        const uiBalance = await this.onChainTokenUi(signer, mint);
-        if (!(uiBalance > 0)) {
-          if (sellPct === 100) continue;
-          failures += 1;
-          results.push({ address: addr, tokensSold: 0, status: noTokensMessage(addr, mint) });
-          continue;
-        }
-        const sellAll = sellPct === 100;
-        const tokensToSell = sellAll ? uiBalance : uiBalance * fraction;
-        const tx = await this.portalFetch({
-          publicKey: addr,
-          action: 'sell',
-          mint,
-          denominatedInSol: 'false',
-          amount: sellAll ? '100%' : tokensToSell,
-          slippage: config.SLIPPAGE_PCT,
-          priorityFee: config.PRIORITY_FEE_SOL,
-          pool: this.tradePool()
-        });
-        tx.sign([signer]);
-        const signature = await sendAndConfirmVersioned(walletManager.connection, tx);
-        const settled = await this.confirmedFill(signature, addr, mint);
-        const postTokens = settled ? settled.postUi : await this.onChainTokenUi(signer, mint);
-        const sold = settled ? Math.max(0, -settled.delta) : Math.max(0, uiBalance - postTokens);
-        const solReceived = settled && settled.solDelta != null
-          ? Math.max(0, -settled.solDelta)
-          : Math.max(0, pumpfun.calculateSellOutput(sold || tokensToSell, 15) - knownTradeFeeSol(config.PRIORITY_FEE_SOL));
-        const position = this.positions.get(addr) || { tokens: uiBalance, solInvested: 0 };
-        position.tokens = postTokens;
-        this.positions.set(addr, position);
-        totalSoldTokens += sold;
-        totalReceivedSol += solReceived;
-        this.noteSessionSell(solReceived);
-        walletManager.invalidateLiveBalances();
-        walletManager.noteTokenBalance(addr, mint, postTokens);
-        this.noteFill(mint, addr, { side: 'sell', tokensSold: sold, solReceived });
-        this.ingestExternalTrade({
-          txType: 'sell',
-          solAmount: solReceived,
-          tokenAmount: sold,
-          priceSol: sold > 0 ? solReceived / sold : null,
-          traderPublicKey: addr,
-          signature,
-          mint,
-          own: true,
-          label: this.fillLabel('sell', solReceived, addr),
-          simulated: false,
-          source: 'wallet'
-        });
-        results.push({
-          address: addr,
-          tokensSold: sold,
-          solReceived: Number(solReceived.toFixed(4)),
-          txSignature: signature,
-          status: 'Success'
-        });
-      } catch (err) {
-        failures += 1;
-        results.push({
-          address: addr,
-          tokensSold: 0,
-          status: 'Failed: ' + err.message
-        });
-      }
+      slots.push({
+        run: () => this.liveSellWallet({ address: addr, signer, mint, sellPct, fraction, pinned })
+      });
     }
 
-    const successCount = results.length - failures;
+    const pending = slots.filter(slot => slot.run);
+    if (pending.length) {
+      await Promise.all(pending.map(async slot => {
+        slot.result = await slot.run();
+      }));
+    }
+    const results = slots.map(slot => slot.result).filter(Boolean);
+    let totalSoldTokens = 0;
+    let totalReceivedSol = 0;
+    for (const row of results) {
+      if (!row || !/success/i.test(String(row.status || ''))) continue;
+      totalSoldTokens += Number(row.tokensSold) || 0;
+      totalReceivedSol += Number(row.solReceived) || 0;
+    }
+    const tally = this.tallyTradeResults(results);
     this.broadcast('SELL_EXECUTED', {
       mint,
       pct: sellPct,
       totalSoldTokens,
       totalReceivedSol: Number(totalReceivedSol.toFixed(4)),
       priceSol: totalSoldTokens > 0 ? totalReceivedSol / totalSoldTokens : null,
-      resultsCount: successCount
+      resultsCount: tally.successCount,
+      results
     });
 
     if (!fromBumper) this.reconcileBumpLots(targets, sellPct);
     if (!fromBumper && !fromLadder && sellPct === 100 && this.bumperActiveOn(mint)) {
       await this.haltBumper('Stopped: user sold out');
     }
-    if (sellPct === 100 && totalSoldTokens <= 0 && failures === 0) {
+    if (sellPct === 100 && totalSoldTokens <= 0 && tally.failures === 0 && tally.unconfirmed === 0) {
+      const noted = results.map(row => row && row.status).filter(Boolean);
       return {
         success: true,
         noop: true,
-        message: 'No tokens to sell.',
+        message: noted.length ? noted.join('; ') : 'No tokens to sell.',
         simulation: isSim,
         pct: sellPct,
         totalSoldTokens: 0,
@@ -1509,15 +1885,32 @@ class TradingEngine {
         results
       };
     }
-    const result = this.tradeError({
-      success: failures === 0 && successCount > 0,
+    return this.tradeError({
+      success: tally.failures === 0 && tally.unconfirmed === 0 && tally.successCount > 0,
+      unconfirmed: tally.unconfirmed > 0,
       simulation: isSim,
       pct: sellPct,
       totalSoldTokens,
       totalReceivedSol: Number(totalReceivedSol.toFixed(4)),
       results
     });
-    return result;
+  }
+
+  async withWalletGate(addresses, action, fn) {
+    const gate = this.walletGate;
+    if (!gate || typeof gate.tryWallets !== 'function') return fn();
+    const acquired = gate.tryWallets(addresses, action);
+    if (!acquired.ok) {
+      const err = new Error(acquired.error || 'Wallet is busy');
+      err.statusCode = 409;
+      err.conflict = acquired.conflict || null;
+      throw err;
+    }
+    try {
+      return await fn();
+    } finally {
+      acquired.release();
+    }
   }
 
   async executeCascadeSell(delayMs = 1200, pct = 100) {
@@ -1549,7 +1942,25 @@ class TradingEngine {
     for (let i = 0; i < addrs.length; i++) {
       if (this.activeToken !== mint) break;
       const addr = addrs[i];
-      const res = await this.executeSell({ pct: sellPct, walletAddresses: [addr] });
+      let res;
+      try {
+        res = await this.withWalletGate([addr], 'cascade-sell', () => (
+          this.executeSell({ pct: sellPct, walletAddresses: [addr] })
+        ));
+      } catch (err) {
+        if (!err || err.statusCode !== 409) throw err;
+        res = this.tradeError({
+          success: false,
+          error: err.message,
+          simulation: walletManager.simulationMode,
+          results: [{ address: addr, tokensSold: 0, status: err.message }]
+        });
+        stepResults.push(res);
+        this.broadcast('CASCADE_STEP', { mint, step: i + 1, total: addrs.length, address: addr, blocked: true });
+        if (err.conflict && err.conflict.scope === 'global') break;
+        if (i < addrs.length - 1) await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
       stepResults.push(res);
       this.broadcast('CASCADE_STEP', { mint, step: i + 1, total: addrs.length, address: addr });
       if (i < addrs.length - 1) {

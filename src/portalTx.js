@@ -3,6 +3,7 @@ const { Transaction, VersionedTransaction } = require('@solana/web3.js');
 const bs58Raw = require('bs58');
 const bs58 = bs58Raw.default || bs58Raw;
 const config = require('./config');
+const { requireMint } = require('./validation');
 
 function decodePortalTransaction(entry) {
   if (entry == null) throw new Error('PumpPortal returned an empty transaction');
@@ -24,22 +25,103 @@ function decodePortalTransaction(entry) {
   }
 }
 
-function portalErrorText(data) {
-  if (data == null) return '';
-  if (typeof data === 'string') return data.slice(0, 500);
-  if (Buffer.isBuffer(data) || data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-    return Buffer.from(data).toString('utf8').slice(0, 500);
+function portalErrorText(data, limit = 500) {
+  let text = '';
+  if (data == null) text = '';
+  else if (typeof data === 'string') text = data;
+  else if (Buffer.isBuffer(data) || data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+    text = Buffer.from(data).toString('utf8');
+  } else {
+    try {
+      text = JSON.stringify(data);
+    } catch (err) {
+      text = String(data);
+    }
   }
+  if (Number.isFinite(limit) && text.length > limit) return text.slice(0, limit);
+  return text;
+}
+
+// Logged and toasted with the trade. Never includes the wallet key or the raw body.
+function tradeContext(body) {
+  if (Array.isArray(body)) return body.map(tradeContext).join('; ');
+  const row = body && typeof body === 'object' ? body : {};
+  const amount = row.amount == null ? '?' : row.amount;
+  return `action=${row.action || '?'} mint=${row.mint || '?'} amount=${amount} pool=${row.pool || '?'}`;
+}
+
+function portalTradeError(response, body) {
+  const text = portalErrorText(response && response.data, Infinity);
+  const message = `PumpPortal trade-local failed (${response && response.status}): ${text} (${tradeContext(body)})`;
+  console.error(`[PumpPortal] ${message}`);
+  return new Error(message);
+}
+
+const MAX_PORTAL_AMOUNT_DECIMALS = 9;
+
+function normalizePortalAmount(amount) {
+  if (typeof amount === 'string') {
+    const text = amount.trim();
+    const pct = text.match(/^(\d+(?:\.\d{1,4})?)%$/);
+    if (pct) {
+      const value = Number(pct[1]);
+      if (!Number.isFinite(value) || value <= 0 || value > 100) return null;
+      return `${pct[1]}%`;
+    }
+    if (!text) return null;
+    return normalizeNumericAmount(text);
+  }
+  return normalizeNumericAmount(amount);
+}
+
+function normalizeNumericAmount(amount) {
+  const num = typeof amount === 'number' ? amount : Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const scale = 10 ** MAX_PORTAL_AMOUNT_DECIMALS;
+  const rounded = Math.round(num * scale) / scale;
+  if (!Number.isFinite(rounded) || rounded <= 0) return null;
+  if (Math.abs(rounded - num) > 1e-8) return null;
+  return rounded;
+}
+
+function checkedPortalTrade(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    const message = 'PumpPortal trade is missing action, mint, amount, and pool';
+    console.error(`[PumpPortal] ${message}`);
+    throw new Error(message);
+  }
+  let mint = '';
   try {
-    return JSON.stringify(data).slice(0, 500);
+    mint = requireMint(body.mint);
   } catch (err) {
-    return String(data).slice(0, 500);
+    const message = `PumpPortal mint is invalid for ${body.action || 'trade'}: ${err.message} (${tradeContext(body)})`;
+    console.error(`[PumpPortal] ${message}`);
+    throw new Error(message);
   }
+  const amount = normalizePortalAmount(body.amount);
+  if (amount == null) {
+    const message = `PumpPortal amount must be a finite number greater than 0 with at most ${MAX_PORTAL_AMOUNT_DECIMALS} decimal places, or a sell percent from 0 to 100 (got ${JSON.stringify(body.amount)}) (${tradeContext({ ...body, mint })})`;
+    console.error(`[PumpPortal] ${message}`);
+    throw new Error(message);
+  }
+  return { ...body, mint, amount };
+}
+
+let portalPoster = null;
+
+function setPortalPoster(fn) {
+  portalPoster = typeof fn === 'function' ? fn : null;
+}
+
+async function postPortal(url, body, options) {
+  if (portalPoster) return portalPoster(url, body, options);
+  return axios.post(url, body, options);
 }
 
 // trade-local returns raw VersionedTransaction bytes for one request.
 async function fetchSingleVersionedTx(body) {
-  const response = await axios.post(`${config.PUMPPORTAL_API}/trade-local`, body, {
+  const trade = checkedPortalTrade(body);
+  const response = await postPortal(`${config.PUMPPORTAL_API}/trade-local`, trade, {
     responseType: 'arraybuffer',
     timeout: config.HTTP_TIMEOUT_MS,
     headers: { 'Content-Type': 'application/json', Accept: '*/*' },
@@ -47,9 +129,7 @@ async function fetchSingleVersionedTx(body) {
     maxBodyLength: 1024 * 1024,
     validateStatus: () => true
   });
-  if (response.status !== 200) {
-    throw new Error(`PumpPortal trade-local failed (${response.status}): ${portalErrorText(response.data)}`);
-  }
+  if (response.status !== 200) throw portalTradeError(response, trade);
   return decodePortalTransaction(Buffer.from(response.data));
 }
 
@@ -59,15 +139,14 @@ async function fetchBundleVersionedTxs(bodies) {
   if (!Array.isArray(bodies) || bodies.length < 1 || bodies.length > 5) {
     throw new Error(`PumpPortal bundle requests must contain 1 to 5 trades (got ${bodies && bodies.length})`);
   }
-  const response = await axios.post(`${config.PUMPPORTAL_API}/trade-local`, bodies, {
+  const trades = bodies.map(checkedPortalTrade);
+  const response = await postPortal(`${config.PUMPPORTAL_API}/trade-local`, trades, {
     timeout: config.HTTP_TIMEOUT_MS,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     maxContentLength: 4 * 1024 * 1024,
     validateStatus: () => true
   });
-  if (response.status !== 200) {
-    throw new Error(`PumpPortal trade-local bundle failed (${response.status}): ${portalErrorText(response.data)}`);
-  }
+  if (response.status !== 200) throw portalTradeError(response, trades);
   const payload = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
   const encoded = Array.isArray(payload) ? payload : payload && payload.transactions;
   if (!Array.isArray(encoded) || encoded.length !== bodies.length) {
@@ -80,38 +159,169 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// Confirm from signature status. The portal transaction already carries its
-// blockhash, so pairing that hash with a newer lastValidBlockHeight reports a
-// false expiry when the height check and the signature disagree.
-async function sendAndConfirmVersioned(connection, tx) {
-  const signature = await connection.sendRawTransaction(tx.serialize(), {
-    skipPreflight: false,
-    preflightCommitment: 'confirmed',
-    maxRetries: 3
-  });
-  const deadline = Date.now() + 60000;
-  let lastError = 'timed out';
-  while (Date.now() < deadline) {
-    try {
-      const status = await connection.getSignatureStatuses([signature]);
-      const row = status && status.value ? status.value[0] : null;
-      if (row) {
-        if (row.err) {
-          throw new Error(`Transaction ${signature} failed on-chain: ${JSON.stringify(row.err)}`);
-        }
-        const confirmation = row.confirmationStatus;
-        if (confirmation === 'confirmed' || confirmation === 'finalized') return signature;
-        if (confirmation !== 'processed' && (row.confirmations == null || row.confirmations >= 1)) {
-          return signature;
-        }
-      }
-    } catch (err) {
-      if (err && /failed on-chain/.test(String(err.message))) throw err;
-      lastError = err && err.message ? err.message : 'status read failed';
-    }
-    await sleep(1500);
+const REBROADCAST_INTERVAL_MS = 2000;
+const CONFIRM_TIMEOUT_MS = 90000;
+
+class UnconfirmedTransactionError extends Error {
+  constructor(signature, detail) {
+    super(`Transaction ${signature} was not confirmed: ${detail || 'blockhash expired'}`);
+    this.name = 'UnconfirmedTransactionError';
+    this.code = 'UNCONFIRMED';
+    this.unconfirmed = true;
+    this.signature = signature;
   }
-  throw new Error(`Transaction ${signature} was not confirmed: ${lastError}`);
+}
+
+function statusRow(payload) {
+  if (!payload || !payload.value) return null;
+  return payload.value[0] || null;
+}
+
+// Confirmed from signature status only. Do not pass the portal blockhash to
+// confirmTransaction with a newer lastValidBlockHeight: that pair reports a
+// false expiry when the height check and the signature disagree.
+function outcomeFromStatus(signature, row) {
+  if (!row) return { kind: 'pending' };
+  if (row.err) {
+    return {
+      kind: 'failed',
+      error: new Error(`Transaction ${signature} failed on-chain: ${JSON.stringify(row.err)}`)
+    };
+  }
+  const confirmation = row.confirmationStatus;
+  if (confirmation === 'confirmed' || confirmation === 'finalized') return { kind: 'confirmed' };
+  if (confirmation !== 'processed' && (row.confirmations == null || row.confirmations >= 1)) {
+    return { kind: 'confirmed' };
+  }
+  return { kind: 'pending' };
+}
+
+async function readSignatureOutcome(connection, signature, searchHistory) {
+  try {
+    const payload = searchHistory
+      ? await connection.getSignatureStatuses([signature], { searchTransactionHistory: true })
+      : await connection.getSignatureStatuses([signature]);
+    return outcomeFromStatus(signature, statusRow(payload));
+  } catch (err) {
+    if (err && /failed on-chain/.test(String(err.message))) return { kind: 'failed', error: err };
+    return { kind: 'error', message: err && err.message ? err.message : 'status read failed' };
+  }
+}
+
+async function readLastValidBlockHeight(connection) {
+  if (typeof connection.getLatestBlockhash !== 'function') return NaN;
+  const latest = await connection.getLatestBlockhash('confirmed');
+  const value = latest && latest.value && latest.value.lastValidBlockHeight != null ? latest.value : latest;
+  const height = Number(value && value.lastValidBlockHeight);
+  return Number.isFinite(height) ? height : NaN;
+}
+
+async function blockhashPast(connection, lastValidBlockHeight) {
+  if (!Number.isFinite(lastValidBlockHeight) || typeof connection.getBlockHeight !== 'function') {
+    return { known: false, past: false };
+  }
+  try {
+    const height = Number(await connection.getBlockHeight('confirmed'));
+    if (!Number.isFinite(height)) return { known: false, past: false };
+    return { known: true, past: height > lastValidBlockHeight };
+  } catch (err) {
+    return { known: false, past: false, message: err && err.message ? err.message : 'block height read failed' };
+  }
+}
+
+function sendOpts(skipPreflight) {
+  return {
+    skipPreflight: Boolean(skipPreflight),
+    preflightCommitment: 'confirmed',
+    maxRetries: 0
+  };
+}
+
+// Rebroadcast the same signed bytes on the connection that was passed in.
+// That connection is the RPC failover pool from the live send path.
+async function sendAndConfirmVersioned(connection, tx, options = {}) {
+  if (!connection || typeof connection.sendRawTransaction !== 'function') {
+    throw new Error('No RPC connection is available');
+  }
+  const raw = tx && typeof tx.serialize === 'function' ? tx.serialize() : tx;
+  const sleepFn = options.sleep || sleep;
+  const now = typeof options.now === 'function' ? options.now : Date.now;
+  const intervalMs = Number.isFinite(Number(options.rebroadcastMs))
+    ? Number(options.rebroadcastMs)
+    : REBROADCAST_INTERVAL_MS;
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) ? Number(options.timeoutMs) : CONFIRM_TIMEOUT_MS;
+  let lastValidBlockHeight = Number(options.lastValidBlockHeight);
+  if (!Number.isFinite(lastValidBlockHeight)) {
+    try {
+      lastValidBlockHeight = await readLastValidBlockHeight(connection);
+    } catch (err) {
+      lastValidBlockHeight = NaN;
+    }
+  }
+
+  const signature = await connection.sendRawTransaction(raw, sendOpts(false));
+  if (!signature || typeof signature !== 'string') {
+    throw new Error('RPC send did not return a transaction signature');
+  }
+
+  const started = now();
+  let lastError = 'blockhash expired';
+  let sawHeight = false;
+  let expired = false;
+
+  while (!expired) {
+    const state = await readSignatureOutcome(connection, signature, false);
+    if (state.kind === 'confirmed') return signature;
+    if (state.kind === 'failed') throw state.error;
+    if (state.kind === 'error') lastError = state.message;
+
+    const height = await blockhashPast(connection, lastValidBlockHeight);
+    if (height.known) sawHeight = true;
+    if (height.message) lastError = height.message;
+    if (height.past) {
+      expired = true;
+      lastError = 'blockhash expired';
+      break;
+    }
+    if (now() - started >= timeoutMs) {
+      expired = true;
+      lastError = 'timed out';
+      break;
+    }
+
+    await sleepFn(intervalMs);
+
+    const afterWait = await blockhashPast(connection, lastValidBlockHeight);
+    if (afterWait.known) sawHeight = true;
+    if (afterWait.past) {
+      expired = true;
+      lastError = 'blockhash expired';
+      break;
+    }
+    if (now() - started >= timeoutMs) {
+      expired = true;
+      lastError = 'timed out';
+      break;
+    }
+
+    try {
+      await connection.sendRawTransaction(raw, sendOpts(true));
+    } catch (err) {
+      const message = String(err && err.message || '');
+      if (/blockhash not found|block height exceeded|has expired|expired/i.test(message)) {
+        expired = true;
+        lastError = 'blockhash expired';
+        break;
+      }
+      if (!/already processed|duplicate/i.test(message)) lastError = message || lastError;
+    }
+  }
+
+  const finalState = await readSignatureOutcome(connection, signature, true);
+  if (finalState.kind === 'confirmed') return signature;
+  if (finalState.kind === 'failed') throw finalState.error;
+  if (finalState.kind === 'error' && finalState.message) lastError = finalState.message;
+  throw new UnconfirmedTransactionError(signature, lastError);
 }
 
 const JITO_MIN_TIP_LAMPORTS = 1000;
@@ -282,7 +492,11 @@ module.exports = {
   decodePortalTransaction,
   fetchSingleVersionedTx,
   fetchBundleVersionedTxs,
+  setPortalPoster,
+  checkedPortalTrade,
   sendAndConfirmVersioned,
+  UnconfirmedTransactionError,
+  REBROADCAST_INTERVAL_MS,
   sendBundle,
   pollBundleUntilSettled,
   jitoEndpoint,

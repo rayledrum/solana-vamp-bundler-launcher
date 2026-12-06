@@ -35,6 +35,7 @@ test('loading a live mint seeds Token-2022 balances and leaves cost unknown', as
   const connection = walletManager.connection;
   const originalParsed = connection.getParsedTokenAccountsByOwner.bind(connection);
   const originalMany = connection.getMultipleAccountsInfo.bind(connection);
+  const previousMintCheck = tradingEngine.liveMintCheck;
   connection.getParsedTokenAccountsByOwner = async (owner) => {
     if (owner.toBase58() === MASTER) return tokenAccount('63724256335');
     return { value: [] };
@@ -66,6 +67,7 @@ test('loading a live mint seeds Token-2022 balances and leaves cost unknown', as
     assert.notEqual(moved.currentValue, again.currentValue);
 
     let sellBody = null;
+    tradingEngine.liveMintCheck = async () => null;
     tradingEngine.portalFetch = async (body) => {
       sellBody = body;
       throw new Error('portal-stop');
@@ -85,6 +87,7 @@ test('loading a live mint seeds Token-2022 balances and leaves cost unknown', as
   } finally {
     connection.getParsedTokenAccountsByOwner = originalParsed;
     connection.getMultipleAccountsInfo = originalMany;
+    tradingEngine.liveMintCheck = previousMintCheck;
     pumpfun.getTokenDexInfo = originalDex;
     setLiveTradingOverride(null);
     walletManager.setSimulationMode(true);
